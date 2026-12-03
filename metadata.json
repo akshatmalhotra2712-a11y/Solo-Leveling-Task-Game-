@@ -1,0 +1,6 @@
+{
+  "name": "Solo Leveling System — Real-Life RPG Productivity",
+  "description": "Turn real-life study, business, and workout sessions into an RPG progression system with custom quests, focus timers, level ranks, and an XP reward shop.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,123 @@
+{
+  "entities": {
+    "HunterState": {
+      "title": "HunterState",
+      "description": "Complete per-user Solo Leveling progression state synchronized across phone and laptop (no PII stored). Also accessible under the verified user's shared cloud sync slot (/hunterStates/primary_hunter_akshat) so phone (shared URL) and laptop (dev/preview URL) sync seamlessly.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the hunter who owns this state document.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "version": {
+          "type": "number",
+          "description": "Schema version number (currently 3)."
+        },
+        "hunterName": {
+          "type": "string",
+          "description": "Display name shown in the Hunter Status window.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "hunterTitle": {
+          "type": "string",
+          "description": "Hunter title shown below the player status header.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "lifetimeXp": {
+          "type": "number",
+          "description": "Total permanent XP driving character level and rank."
+        },
+        "lifetimeCoins": {
+          "type": "number",
+          "description": "Total lifetime coins earned (never reset automatically, reduced only on shop spend or 50% penalty)."
+        },
+        "dailyPointsPer30Min": {
+          "type": "number",
+          "description": "Daily points awarded per 30 minutes of productive work."
+        },
+        "dailyTargetMinutes": {
+          "type": "number",
+          "description": "Daily target productivity duration in minutes (default 300)."
+        },
+        "lastActiveIstDate": {
+          "type": "string",
+          "description": "Last active logical IST date key (04:00 AM IST boundary) in YYYY-MM-DD format.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "categories": {
+          "type": "array",
+          "description": "Bounded list (max 30) of productivity category definitions and task names."
+        },
+        "sessions": {
+          "type": "array",
+          "description": "Bounded list (max 400) of logged productive activity sessions."
+        },
+        "quests": {
+          "type": "array",
+          "description": "Bounded list (max 100) of active, available, and completed quests."
+        },
+        "rewardsCatalog": {
+          "type": "array",
+          "description": "Bounded list (max 40) of Entertainment Portal reward items."
+        },
+        "transactions": {
+          "type": "array",
+          "description": "Bounded list (max 400) of Entertainment Portal XP/Coin redemption transactions."
+        },
+        "dailyBonusTracker": {
+          "type": "object",
+          "description": "Map keyed by YYYY-MM-DD IST date tracking 5-hour milestone, overtime blocks, XP forfeits, and penalty application."
+        },
+        "penaltyHistory": {
+          "type": "array",
+          "description": "Bounded list (max 100) of 50% XP & Coin penalty enforcement records."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set at initial creation (immutable)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated on every cloud sync write."
+        }
+      },
+      "required": [
+        "ownerId",
+        "version",
+        "hunterName",
+        "hunterTitle",
+        "lifetimeXp",
+        "lifetimeCoins",
+        "dailyPointsPer30Min",
+        "dailyTargetMinutes",
+        "lastActiveIstDate",
+        "categories",
+        "sessions",
+        "quests",
+        "rewardsCatalog",
+        "transactions",
+        "dailyBonusTracker",
+        "penaltyHistory",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/hunterStates/{userId}": {
+      "schema": {
+        "$ref": "#/entities/HunterState"
+      },
+      "description": "Private per-user progression document owned exclusively by {userId} for real-time cross-device sync across phone and laptop."
+    }
+  }
+}

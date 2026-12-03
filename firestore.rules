@@ -1,0 +1,200 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable Hardened Helpers
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isBootstrappedOwner() {
+      return isVerifiedUser() && request.auth.token.email == 'akshat17082003@gmail.com';
+    }
+
+    function canAccessSlot(userId) {
+      return isOwner(userId) || (userId == 'primary_hunter_akshat' && isBootstrappedOwner());
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidIstDateKey(val) {
+      return val is string && val.size() == 10 && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isBoundedMapList(arr, minLen, maxLen) {
+      return arr is list
+        && arr.size() >= minLen
+        && arr.size() <= maxLen
+        && (arr.size() == 0 || arr[0] is map);
+    }
+
+    // Validation Blueprint for HunterState (synchronized with firebase-blueprint.json)
+    function isValidHunterState(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'version',
+          'hunterName',
+          'hunterTitle',
+          'lifetimeXp',
+          'lifetimeCoins',
+          'dailyPointsPer30Min',
+          'dailyTargetMinutes',
+          'lastActiveIstDate',
+          'categories',
+          'sessions',
+          'quests',
+          'rewardsCatalog',
+          'transactions',
+          'dailyBonusTracker',
+          'penaltyHistory',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'version',
+          'hunterName',
+          'hunterTitle',
+          'lifetimeXp',
+          'lifetimeCoins',
+          'dailyPointsPer30Min',
+          'dailyTargetMinutes',
+          'lastActiveIstDate',
+          'categories',
+          'sessions',
+          'quests',
+          'rewardsCatalog',
+          'transactions',
+          'dailyBonusTracker',
+          'penaltyHistory',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.version is number
+        && data.version == 3
+        && data.hunterName is string
+        && data.hunterName.size() >= 1
+        && data.hunterName.size() <= 60
+        && data.hunterTitle is string
+        && data.hunterTitle.size() >= 1
+        && data.hunterTitle.size() <= 60
+        && data.lifetimeXp is number
+        && data.lifetimeXp >= 0
+        && data.lifetimeXp <= 100000000
+        && data.lifetimeCoins is number
+        && data.lifetimeCoins >= 0
+        && data.lifetimeCoins <= 100000000
+        && data.dailyPointsPer30Min is number
+        && data.dailyPointsPer30Min >= 1
+        && data.dailyPointsPer30Min <= 1000
+        && data.dailyTargetMinutes is number
+        && data.dailyTargetMinutes >= 30
+        && data.dailyTargetMinutes <= 1440
+        && isValidIstDateKey(data.lastActiveIstDate)
+        && isBoundedMapList(data.categories, 1, 30)
+        && isBoundedMapList(data.sessions, 0, 400)
+        && isBoundedMapList(data.quests, 0, 100)
+        && isBoundedMapList(data.rewardsCatalog, 0, 40)
+        && isBoundedMapList(data.transactions, 0, 400)
+        && data.dailyBonusTracker is map
+        && data.dailyBonusTracker.keys().size() <= 365
+        && isBoundedMapList(data.penaltyHistory, 0, 100)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Collection: /hunterStates/{userId}
+    // Strictly private per-user progression state synced across phone and laptop
+    match /hunterStates/{userId} {
+      // Single-document read restricted strictly to the verified owner
+      allow get: if isSignedIn()
+        && isVerifiedUser()
+        && isValidId(userId)
+        && canAccessSlot(userId);
+
+      // No collection list queries allowed
+      allow list: if false;
+
+      // Create: verified owner, valid path ID, strict schema, server timestamps
+      allow create: if isSignedIn()
+        && isVerifiedUser()
+        && isValidId(userId)
+        && canAccessSlot(userId)
+        && isValidHunterState(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      // Update: validation helper first, immutable ownerId/createdAt, server updatedAt, action-based affectedKeys
+      allow update: if isSignedIn()
+        && isVerifiedUser()
+        && isValidId(userId)
+        && canAccessSlot(userId)
+        && isValidHunterState(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Profile & daily target settings update
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'hunterName',
+            'hunterTitle',
+            'dailyPointsPer30Min',
+            'dailyTargetMinutes',
+            'updatedAt'
+          ])
+          ||
+          // Action 2: Full progression & state sync across devices
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'version',
+            'hunterName',
+            'hunterTitle',
+            'lifetimeXp',
+            'lifetimeCoins',
+            'dailyPointsPer30Min',
+            'dailyTargetMinutes',
+            'lastActiveIstDate',
+            'categories',
+            'sessions',
+            'quests',
+            'rewardsCatalog',
+            'transactions',
+            'dailyBonusTracker',
+            'penaltyHistory',
+            'updatedAt'
+          ])
+        );
+
+      // Delete: verified owner may delete their own state document
+      allow delete: if isSignedIn()
+        && isVerifiedUser()
+        && isValidId(userId)
+        && canAccessSlot(userId);
+    }
+  }
+}
