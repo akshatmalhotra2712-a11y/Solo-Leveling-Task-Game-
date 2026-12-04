@@ -13,7 +13,9 @@ import {
   getIstDateKey,
   getDailyPenaltyStatus,
   applyFiftyPercentPenalty,
+  refundDailyPenalty,
   createInitialSystemState,
+  migrateOrLoadState,
   resetXpOnlyKeepCoins,
   type ActivitySession,
   type CoinTransaction,
@@ -26,7 +28,7 @@ import {
   sanitizeHunterStateForCloud,
 } from './cloudSanitizer';
 
-test('Daily Penalty Survival requires both Workout AND 2 Hours (120m) of Study/Business, otherwise deducts 50% XP and 50% Coins', () => {
+test('Daily Penalty Survival requires both Workout AND 2 Hours (120m) of Study/Business, otherwise deducts 50% of BOTH XP and Coins received that day', () => {
   const todayIst = '2026-12-02';
   const baseState = {
     ...createInitialSystemState(),
@@ -52,20 +54,27 @@ test('Daily Penalty Survival requires both Workout AND 2 Hours (120m) of Study/B
     ],
   };
 
-  // Only 60m study and 0 workout -> penalty is NOT avoided
+  // Only 60m study and 0 workout -> penalty is NOT avoided; received today = +40 XP & +20 Coins -> 50% penalty = -20 XP & -10 Coins
   const statusIncomplete = getDailyPenaltyStatus(todayIst, baseState.sessions, []);
   assert.equal(statusIncomplete.workoutCompleted, false);
   assert.equal(statusIncomplete.studyOrBusinessMinutes, 60);
   assert.equal(statusIncomplete.studyOrBusinessCompleted, false);
   assert.equal(statusIncomplete.isPenaltyAvoided, false);
+  assert.equal(statusIncomplete.todayEarnedXp, 40);
+  assert.equal(statusIncomplete.todayEarnedCoins, 20);
+  assert.equal(statusIncomplete.penaltyXpAtRisk, 20);
+  assert.equal(statusIncomplete.penaltyCoinsAtRisk, 10);
+  assert.equal(statusIncomplete.netTodayXpAfterPenalty, 20);
+  assert.equal(statusIncomplete.netTodayCoinsAfterPenalty, 10);
 
-  // Applying 50% penalty deducts 50% of XP (200 -> 100, Today's 40 -> 20) and 50% of Coins (100 -> 50)
+  // Applying 50% penalty deducts 50% of TODAY's received XP (40 -> -20 XP) and 50% of TODAY's received Coins (20 -> -10 Coins)
+  // while leaving previous days' XP & Coins untouched (200 -> 180 XP, 100 -> 90 Coins)
   const { nextState, penaltyRecord } = applyFiftyPercentPenalty(baseState, todayIst);
-  assert.equal(penaltyRecord.xpDeducted, 100);
+  assert.equal(penaltyRecord.xpDeducted, 20);
   assert.equal(penaltyRecord.todayXpDeducted, 20);
-  assert.equal(penaltyRecord.coinsDeducted, 50);
-  assert.equal(nextState.lifetimeXp, 100);
-  assert.equal(nextState.lifetimeCoins, 50);
+  assert.equal(penaltyRecord.coinsDeducted, 10);
+  assert.equal(nextState.lifetimeXp, 180);
+  assert.equal(nextState.lifetimeCoins, 90);
 
   const walletAfterPenalty = getDailyXpWallet(
     nextState.sessions,
@@ -75,6 +84,13 @@ test('Daily Penalty Survival requires both Workout AND 2 Hours (120m) of Study/B
     todayIst
   );
   assert.equal(walletAfterPenalty.availableTodayXp, 20);
+
+  // Refunding today's penalty restores +20 XP and +10 Coins cleanly
+  const { nextState: refundedState, refundedXp, refundedCoins } = refundDailyPenalty(nextState, todayIst);
+  assert.equal(refundedXp, 20);
+  assert.equal(refundedCoins, 10);
+  assert.equal(refundedState.lifetimeXp, 200);
+  assert.equal(refundedState.lifetimeCoins, 100);
 
   // Now add 60m Business (total 120m Study+Business) and 30m Workout -> Penalty Avoided!
   const sessionsComplete: ActivitySession[] = [
@@ -426,10 +442,195 @@ test('mergeHunterStatesOnSignIn combines sessions, XP, and Coins across phone an
   const merged = mergeHunterStatesOnSignIn(laptopState, phoneState);
   assert.equal(merged.sessions.length, 2);
   assert.equal(merged.transactions.length, 1);
-  // 60 XP from laptop + 25 XP from phone - 40 XP already bought & used on Instagram = 45 net XP!
-  assert.equal(merged.lifetimeXp, 45);
+  // 60 XP from laptop + 25 XP from phone = 85 Permanent Lifetime Level XP (portal purchases never reduce Character Level XP!)
+  assert.equal(merged.lifetimeXp, 85);
   assert.equal(merged.lifetimeCoins, 40); // 30 Coins from laptop + 10 Coins from phone
+
+  // Verify 48-hour Spendable XP wallet still deducts the 40 XP spent on Instagram (85 - 40 = 45 Spendable XP left)
+  const mergedWallet = getDailyXpWallet(
+    merged.sessions,
+    merged.quests,
+    merged.transactions,
+    merged.dailyBonusTracker,
+    '2026-12-02'
+  );
+  assert.equal(mergedWallet.availableTodayXp, 45);
 });
 
+test('migrateOrLoadState automatically restores degraded Level 2 Lifetime XP back to 120 XP (Level 2) even after Entertainment Portal XP spend', () => {
+  const degradedLevelState = {
+    ...createInitialSystemState(0),
+    // Previously degraded to 60 XP (Level 1) after spending 60 XP in Entertainment Portal
+    lifetimeXp: 60,
+    lifetimeCoins: 60,
+    sessions: [
+      {
+        id: 'sess-study-3h',
+        category: 'study',
+        categoryName: 'Study',
+        taskName: 'Deep study block',
+        durationMinutes: 180,
+        durationSeconds: 10800,
+        xpEarned: 120,
+        coinsEarned: 60,
+        dailyPointsEarned: 60,
+        bonusXpEarned: 0,
+        bonusCoinsEarned: 0,
+        method: 'manual' as const,
+        completedAt: '2026-12-03T08:00:00Z',
+        istDateKey: '2026-12-03',
+      },
+    ],
+    transactions: [
+      {
+        id: 'tx-portal-anime',
+        rewardId: 'reward-anime-1ep',
+        rewardType: 'anime' as const,
+        title: 'Watch 1 Anime Episode',
+        currency: 'xp' as const,
+        costXp: 60,
+        costCoins: 0,
+        unitAmount: 1,
+        unitLabel: 'episode',
+        durationMinutes: 25,
+        purchasedAt: '2026-12-03T09:00:00Z',
+        istDateKey: '2026-12-03',
+      },
+    ],
+  };
 
+  const restored = migrateOrLoadState(degradedLevelState);
+  assert.equal(restored.lifetimeXp, 120);
+  const levelInfo = calculateLevelFromXp(restored.lifetimeXp);
+  assert.equal(levelInfo.level, 2);
+
+  // Spendable 48h XP wallet reflects 120 earned - 60 used in portal = 60 Spendable XP remaining
+  const wallet = getDailyXpWallet(
+    restored.sessions,
+    restored.quests,
+    restored.transactions,
+    restored.dailyBonusTracker,
+    '2026-12-03'
+  );
+  assert.equal(wallet.availableTodayXp, 60);
+});
+
+test('migrateOrLoadState and mergeHunterStatesOnSignIn repair inflated Level 7-8 XP back to Level 2 and are 100% idempotent across repeated cloud sync snapshots', () => {
+  const inflatedLevel8State = {
+    ...createInitialSystemState(0),
+    // Inflated to Level 7-8 (1450 XP) by previous additive sync loop
+    lifetimeXp: 1450,
+    lifetimeCoins: 30,
+    sessions: [
+      {
+        id: 'sess-study-1h30m',
+        category: 'study',
+        categoryName: 'Study',
+        taskName: 'Exam preparation',
+        durationMinutes: 90,
+        durationSeconds: 5400,
+        xpEarned: 60,
+        coinsEarned: 30,
+        dailyPointsEarned: 30,
+        bonusXpEarned: 0,
+        bonusCoinsEarned: 0,
+        method: 'manual' as const,
+        completedAt: '2026-12-02T10:00:00Z',
+        istDateKey: '2026-12-02',
+      },
+    ],
+    transactions: [
+      {
+        id: 'tx-insta-20m',
+        rewardId: 'reward-instagram-10m',
+        rewardType: 'instagram' as const,
+        title: 'Instagram for 10 Minutes',
+        currency: 'xp' as const,
+        costXp: 40,
+        costCoins: 0,
+        unitAmount: 20,
+        unitLabel: 'minutes',
+        durationMinutes: 20,
+        purchasedAt: '2026-12-02T11:00:00Z',
+        istDateKey: '2026-12-02',
+      },
+    ],
+  };
+
+  let current = migrateOrLoadState(inflatedLevel8State);
+  // Immediately repaired from 1450 XP (Level 7-8) back to 100 XP (Level 2)
+  assert.equal(current.lifetimeXp, 100);
+  assert.equal(calculateLevelFromXp(current.lifetimeXp).level, 2);
+
+  // Simulate 15 repeated cloud sync onSnapshot round-trips: must remain strictly idempotent at 100 XP (Level 2)
+  for (let i = 0; i < 15; i += 1) {
+    current = migrateOrLoadState(current);
+  }
+  assert.equal(current.lifetimeXp, 100);
+  assert.equal(calculateLevelFromXp(current.lifetimeXp).level, 2);
+
+  // Also verify mergeHunterStatesOnSignIn discards inflated remote lifetimeXp (1450 XP)
+  const merged = mergeHunterStatesOnSignIn(current, inflatedLevel8State);
+  assert.equal(merged.lifetimeXp, 60);
+});
+
+test('Daily target defaults to 7 hours (420m), preserves custom goal hours (e.g. 8h = 480m), and refunds 50% penalty deductions in Entertainment Portal across 2026-12-03 to 2026-12-04', () => {
+  const initial = createInitialSystemState();
+  assert.equal(initial.dailyTargetMinutes, 420); // 7 hours default
+
+  // Old 5h (300m) state upgrades to 7h (420m) and refunds any 50% penalty deduction on XP & Coins
+  const penalizedState = {
+    ...initial,
+    dailyTargetMinutes: 300,
+    lifetimeXp: 60,
+    lifetimeCoins: 30, // was reduced by 50% from 60 Coins
+    dailyBonusTracker: {
+      '2026-12-03': {
+        fiveHourMilestoneClaimed: false,
+        overtimeBlocksClaimed: 0,
+        manualXpForfeited: 60, // was 50% penalty deduction
+      },
+    },
+    sessions: [
+      {
+        id: 'sess-2026-12-03',
+        category: 'study',
+        categoryName: 'Study',
+        taskName: 'Study block',
+        durationMinutes: 180,
+        durationSeconds: 10800,
+        xpEarned: 120,
+        coinsEarned: 60,
+        dailyPointsEarned: 60,
+        bonusXpEarned: 0,
+        bonusCoinsEarned: 0,
+        method: 'manual' as const,
+        completedAt: '2026-12-03T10:00:00Z',
+        istDateKey: '2026-12-03',
+      },
+    ],
+  };
+
+  const migrated = migrateOrLoadState(penalizedState);
+  assert.equal(migrated.dailyTargetMinutes, 420); // Upgraded to 7 hours
+  assert.equal(migrated.lifetimeCoins, 60); // Full 60 Coins restored (no 50% deduction)
+  assert.equal(migrated.dailyBonusTracker['2026-12-03'].manualXpForfeited, 0);
+
+  // On 2026-12-04, yesterday's (2026-12-03) 120 XP is still 100% spendable in the Entertainment Portal!
+  const portalWalletOnDec4 = getDailyXpWallet(
+    migrated.sessions,
+    migrated.quests,
+    migrated.transactions,
+    migrated.dailyBonusTracker,
+    '2026-12-04'
+  );
+  assert.equal(portalWalletOnDec4.availableTodayXp, 120);
+
+  // Custom goal hours (e.g. 8 hours = 480m) are preserved
+  const custom8HourState = migrateOrLoadState({
+    ...migrated,
+    dailyTargetMinutes: 480,
+  });
+  assert.equal(custom8HourState.dailyTargetMinutes, 480);
+});
 

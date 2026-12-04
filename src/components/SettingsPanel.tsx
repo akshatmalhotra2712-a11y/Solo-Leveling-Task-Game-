@@ -66,7 +66,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
 
   const handleSaveGeneral = (e: React.FormEvent) => {
     e.preventDefault();
-    const targetHrs = Math.max(0.5, parseFloat(dailyTargetHours) || 5);
+    const targetHrs = Math.max(0.5, parseFloat(dailyTargetHours) || 7);
     const dpRate = Math.max(1, parseInt(dailyPointsRate, 10) || 10);
     onUpdateProfileAndTargets(
       hunterName.trim() || 'Akshat',

@@ -276,11 +276,11 @@ export const RewardShopPanel: React.FC<RewardShopPanelProps> = ({
             </div>
           </div>
 
-          {/* Card 3: Net Character Level XP */}
+          {/* Card 3: Permanent Character Level XP */}
           <div className="p-5 rounded-xl bg-slate-950/90 border border-slate-800 flex flex-col justify-between">
             <div>
               <div className="flex items-center justify-between text-xs text-slate-300 font-medium">
-                <span>TOTAL CHARACTER LEVEL XP</span>
+                <span>LIFETIME CHARACTER LEVEL XP</span>
                 <Sparkles className="w-4 h-4 text-sky-400" />
               </div>
               <div
@@ -290,11 +290,11 @@ export const RewardShopPanel: React.FC<RewardShopPanelProps> = ({
                 {lifetimeXp.toLocaleString()} XP
               </div>
               <div className="text-xs text-slate-400 mt-1">
-                Net XP balance driving your Hunter Level &amp; Rank
+                Determines your Hunter Level &amp; Rank permanently
               </div>
             </div>
-            <div className="mt-3 pt-3 border-t border-slate-800/80 text-[11px] text-sky-300">
-              Buying entertainment with XP deducts the XP cost immediately
+            <div className="mt-3 pt-3 border-t border-slate-800/80 text-[11px] text-emerald-300">
+              Never decreases when you buy entertainment in the portal
             </div>
           </div>
         </div>
@@ -748,7 +748,7 @@ export const RewardShopPanel: React.FC<RewardShopPanelProps> = ({
                       confirmingPurchase.reward.costCoins * 2}{' '}
                     XP
                   </strong>{' '}
-                  from your <strong className="text-white">Spendable XP &amp; Total XP</strong> balance.
+                  from your <strong className="text-white">48-Hour Spendable XP</strong>. Your permanent <strong className="text-emerald-300">Hunter Level &amp; Lifetime Level XP ({lifetimeXp} XP) will NEVER decrease</strong>.
                 </p>
                 <div className="my-4 p-3.5 rounded-xl bg-slate-900/90 border border-slate-800 space-y-2 text-xs">
                   <div className="flex items-center justify-between">
@@ -764,15 +764,9 @@ export const RewardShopPanel: React.FC<RewardShopPanelProps> = ({
                     </span>
                   </div>
                   <div className="flex items-center justify-between">
-                    <span className="text-slate-400">Total Level XP Remaining:</span>
-                    <span className="font-mono-tabular font-bold text-white">
-                      {Math.max(
-                        0,
-                        lifetimeXp -
-                          (confirmingPurchase.reward.costXp ||
-                            confirmingPurchase.reward.costCoins * 2)
-                      )}{' '}
-                      XP
+                    <span className="text-slate-400">Permanent Character Level XP:</span>
+                    <span className="font-mono-tabular font-bold text-emerald-300">
+                      {lifetimeXp} XP (Untouched)
                     </span>
                   </div>
                 </div>

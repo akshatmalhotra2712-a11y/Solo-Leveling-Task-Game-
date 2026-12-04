@@ -354,29 +354,24 @@ export function mergeHunterStatesOnSignIn(
   for (const dayKey of allBonusDays) {
     const rRec = remote.dailyBonusTracker?.[dayKey];
     const lRec = local.dailyBonusTracker?.[dayKey];
-    if (rRec && lRec) {
+    if (rRec || lRec) {
       mergedBonusTracker[dayKey] = {
         fiveHourMilestoneClaimed:
-          Boolean(rRec.fiveHourMilestoneClaimed) ||
-          Boolean(lRec.fiveHourMilestoneClaimed),
+          Boolean(rRec?.fiveHourMilestoneClaimed) ||
+          Boolean(lRec?.fiveHourMilestoneClaimed),
         overtimeBlocksClaimed: Math.max(
-          rRec.overtimeBlocksClaimed || 0,
-          lRec.overtimeBlocksClaimed || 0
+          rRec?.overtimeBlocksClaimed || 0,
+          lRec?.overtimeBlocksClaimed || 0
         ),
-        manualXpForfeited: Math.max(
-          rRec.manualXpForfeited || 0,
-          lRec.manualXpForfeited || 0
-        ),
-        penaltyApplied:
-          Boolean(rRec.penaltyApplied) || Boolean(lRec.penaltyApplied),
+        manualXpForfeited: 0,
+        penaltyApplied: false,
       };
-    } else if (rRec || lRec) {
-      mergedBonusTracker[dayKey] = (rRec || lRec)!;
     }
   }
 
-  // 8. Recompute accurate XP & Coin totals from merged sessions, quests, transactions, and penalties.
-  //    Buying an item in the Entertainment Portal with XP immediately consumes that XP!
+  // 8. Recompute accurate XP & Coin totals from merged sessions, quests, and transactions.
+  //    Buying an item in the Entertainment Portal with XP deducts from 48-Hour Spendable XP (via transactions),
+  //    while Permanent Lifetime Level XP (which drives Character Level) NEVER decreases from portal purchases!
   const earnedXpFromMerged =
     mergedSessions.reduce(
       (sum, s) => sum + (s.xpEarned || 0) + (s.bonusXpEarned || 0),
@@ -385,21 +380,12 @@ export function mergeHunterStatesOnSignIn(
     mergedQuests
       .filter((q) => q.status === 'completed')
       .reduce((sum, q) => sum + (q.xpReward || 0), 0);
-  const spentXpFromMerged = mergedTransactions
-    .filter((t) => t.currency === 'xp' || (t.costXp || 0) > 0)
-    .reduce((sum, t) => sum + (t.costXp || 0), 0);
-  const penaltyXpDeducted = mergedPenalties.reduce(
-    (sum, p) => sum + (p.xpDeducted || 0),
-    0
-  );
-  const computedXp = Math.max(
-    0,
-    earnedXpFromMerged - spentXpFromMerged - penaltyXpDeducted
-  );
-  const mergedLifetimeXp = Math.max(
-    computedXp,
-    Math.min(local.lifetimeXp || 0, remote.lifetimeXp || 0)
-  );
+  const hasMergedWork =
+    mergedSessions.length > 0 ||
+    mergedQuests.some((q) => q.status === 'completed');
+  // Derive merged Lifetime Level XP strictly from actual merged sessions & completed quests
+  // so any previously inflated local/remote lifetimeXp (e.g. Level 7-8) is discarded and repaired.
+  const mergedLifetimeXp = hasMergedWork ? earnedXpFromMerged : 0;
 
   const earnedCoinsFromMerged =
     mergedSessions.reduce(
@@ -412,13 +398,9 @@ export function mergeHunterStatesOnSignIn(
   const spentCoinsFromMerged = mergedTransactions
     .filter((t) => t.currency === 'coins')
     .reduce((sum, t) => sum + (t.costCoins || 0), 0);
-  const penaltyCoinsDeducted = mergedPenalties.reduce(
-    (sum, p) => sum + (p.coinsDeducted || 0),
-    0
-  );
   const computedCoins = Math.max(
     0,
-    earnedCoinsFromMerged - spentCoinsFromMerged - penaltyCoinsDeducted
+    earnedCoinsFromMerged - spentCoinsFromMerged
   );
   const mergedLifetimeCoins = Math.max(
     local.lifetimeCoins || 0,
@@ -426,10 +408,15 @@ export function mergeHunterStatesOnSignIn(
     computedCoins
   );
 
-  const latestIstDate =
-    (local.lastActiveIstDate || '') > (remote.lastActiveIstDate || '')
-      ? local.lastActiveIstDate
-      : remote.lastActiveIstDate || getIstDateKey();
+  // Prefer any custom daily target hours (not the old 300m 5h default), defaulting to 420m (7 hours/day)
+  const localTarget = local.dailyTargetMinutes || 420;
+  const remoteTarget = remote.dailyTargetMinutes || 420;
+  const mergedDailyTargetMinutes =
+    localTarget !== 300 && localTarget !== 420
+      ? localTarget
+      : remoteTarget !== 300 && remoteTarget !== 420
+        ? remoteTarget
+        : 420;
 
   return {
     version: 3,
@@ -445,15 +432,14 @@ export function mergeHunterStatesOnSignIn(
     lifetimeCoins: mergedLifetimeCoins,
     dailyPointsPer30Min:
       remote.dailyPointsPer30Min || local.dailyPointsPer30Min || 10,
-    dailyTargetMinutes:
-      remote.dailyTargetMinutes || local.dailyTargetMinutes || 300,
+    dailyTargetMinutes: mergedDailyTargetMinutes,
     categories: mergedCategories,
     sessions: mergedSessions,
     quests: mergedQuests,
     rewardsCatalog: mergedRewards,
     transactions: mergedTransactions,
     dailyBonusTracker: mergedBonusTracker,
-    penaltyHistory: mergedPenalties,
-    lastActiveIstDate: latestIstDate,
+    penaltyHistory: [],
+    lastActiveIstDate: getIstDateKey(),
   };
 }

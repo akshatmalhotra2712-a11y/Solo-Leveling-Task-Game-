@@ -169,16 +169,16 @@ export const SystemOverlays: React.FC<SystemOverlaysProps> = ({
               id="penalty-zone-modal-title"
               className="text-2xl sm:text-3xl font-bold text-white mt-2 tracking-tight"
             >
-              50% PENALTY APPLIED
+              TODAY&apos;S 50% PENALTY APPLIED
             </h2>
 
             <p className="text-sm text-slate-300 mt-2 leading-relaxed">
-              {penaltyEvent.reason}. Because the mandatory Daily Workout and 2-Hour Study/Business goal were not completed, 50% of your XP and 50% of your Coins have been deducted.
+              {penaltyEvent.reason}. Because the mandatory Daily Workout and 2-Hour Study/Business goal were not completed, 50% of both the XP and Coins you received today have been deducted.
             </p>
 
             <div className="my-6 py-4 px-5 rounded-xl bg-slate-950/90 border border-rose-500/40 flex items-center justify-around">
               <div>
-                <div className="text-xs text-slate-400">XP Deducted (-50%)</div>
+                <div className="text-xs text-slate-400">Today&apos;s XP Penalty (-50%)</div>
                 <div
                   className="text-2xl font-bold font-mono-tabular text-rose-400 mt-1"
                   data-testid="penalty-modal-xp-deducted"
@@ -186,12 +186,12 @@ export const SystemOverlays: React.FC<SystemOverlaysProps> = ({
                   -{penaltyEvent.xpDeducted} XP
                 </div>
                 <div className="text-[11px] text-slate-400 font-mono-tabular mt-0.5">
-                  Remaining: {penaltyEvent.remainingXp} XP
+                  Balance: {penaltyEvent.remainingXp} XP
                 </div>
               </div>
               <div className="h-12 w-px bg-slate-800" />
               <div>
-                <div className="text-xs text-slate-400">Coins Deducted (-50%)</div>
+                <div className="text-xs text-slate-400">Today&apos;s Coin Penalty (-50%)</div>
                 <div
                   className="text-2xl font-bold font-mono-tabular text-rose-400 mt-1"
                   data-testid="penalty-modal-coins-deducted"
@@ -199,7 +199,7 @@ export const SystemOverlays: React.FC<SystemOverlaysProps> = ({
                   -{penaltyEvent.coinsDeducted} Coins
                 </div>
                 <div className="text-[11px] text-slate-400 font-mono-tabular mt-0.5">
-                  Remaining: {penaltyEvent.remainingCoins} Coins
+                  Balance: {penaltyEvent.remainingCoins} Coins
                 </div>
               </div>
             </div>

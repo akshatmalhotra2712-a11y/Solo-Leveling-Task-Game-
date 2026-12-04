@@ -651,7 +651,10 @@ export function getDailyXpWallet(
   istDateKey: string = getIstDateKey()
 ): DailyXpWalletInfo {
   const cycleWindow = getXpCycleWindowForIstDate(istDateKey);
-  const activeDays = new Set<string>(cycleWindow.dayKeys);
+  const currentDayNum = parseIstDateKeyToUtcDay(istDateKey);
+  const yesterdayIstKey = formatUtcDayToIstDateKey(currentDayNum - 1);
+  // Rolling 48-hour window: Today + Yesterday (2 full IST days = 48 hours)
+  const activeDays = new Set<string>([yesterdayIstKey, istDateKey]);
 
   const cycleSessions = sessions.filter((s) => activeDays.has(s.istDateKey));
   const cycleQuests = quests.filter(
@@ -669,7 +672,7 @@ export function getDailyXpWallet(
     .filter((t) => t.currency === 'xp' || t.costXp > 0)
     .reduce((sum, t) => sum + (t.costXp || 0), 0);
 
-  const manualForfeitCycle = cycleWindow.dayKeys.reduce(
+  const manualForfeitCycle = Array.from(activeDays).reduce(
     (sum, dk) => sum + (dailyBonusTracker[dk]?.manualXpForfeited || 0),
     0
   );
@@ -994,13 +997,19 @@ export interface DailyPenaltySurvivalStatus {
   remainingStudyOrBusinessMinutes: number;
   isPenaltyAvoided: boolean;
   missingRequirements: string[];
+  todayEarnedXp: number;
+  todayEarnedCoins: number;
+  penaltyXpAtRisk: number;
+  penaltyCoinsAtRisk: number;
+  netTodayXpAfterPenalty: number;
+  netTodayCoinsAfterPenalty: number;
 }
 
 /**
  * Evaluates whether the Hunter has met the two mandatory Daily Penalty Survival requirements for `istDateKey`:
  * 1. Completed a Workout today (workout session or workout quest).
  * 2. Completed at least 2 hours (120 minutes) combined of Study or Business (Study, Business & E-Commerce, or Father's Business).
- * Failure to complete BOTH results in a 50% deduction of XP and Coins.
+ * Failure to complete BOTH results in a 50% deduction of BOTH the XP and Coins received that day.
  */
 export function getDailyPenaltyStatus(
   istDateKey: string,
@@ -1058,6 +1067,24 @@ export function getDailyPenaltyStatus(
     );
   }
 
+  const todayEarnedXp =
+    daySessions.reduce(
+      (sum, s) => sum + (s.xpEarned || 0) + (s.bonusXpEarned || 0),
+      0
+    ) + dayQuests.reduce((sum, q) => sum + (q.xpReward || 0), 0);
+
+  const todayEarnedCoins =
+    daySessions.reduce(
+      (sum, s) => sum + (s.coinsEarned || 0) + (s.bonusCoinsEarned || 0),
+      0
+    ) + dayQuests.reduce((sum, q) => sum + (q.coinReward || 0), 0);
+
+  const isPenaltyAvoided = workoutCompleted && studyOrBusinessCompleted;
+  const penaltyXpAtRisk = isPenaltyAvoided ? 0 : Math.floor(todayEarnedXp * 0.5);
+  const penaltyCoinsAtRisk = isPenaltyAvoided
+    ? 0
+    : Math.floor(todayEarnedCoins * 0.5);
+
   return {
     istDateKey,
     workoutMinutes,
@@ -1069,14 +1096,24 @@ export function getDailyPenaltyStatus(
     studyOrBusinessCompleted,
     studyOrBusinessProgressPercent,
     remainingStudyOrBusinessMinutes,
-    isPenaltyAvoided: workoutCompleted && studyOrBusinessCompleted,
+    isPenaltyAvoided,
     missingRequirements,
+    todayEarnedXp,
+    todayEarnedCoins,
+    penaltyXpAtRisk,
+    penaltyCoinsAtRisk,
+    netTodayXpAfterPenalty: Math.max(0, todayEarnedXp - penaltyXpAtRisk),
+    netTodayCoinsAfterPenalty: Math.max(
+      0,
+      todayEarnedCoins - penaltyCoinsAtRisk
+    ),
   };
 }
 
 /**
- * Deducts 50% of XP (both Lifetime XP and Today's Spendable XP) and 50% of Coins
+ * Deducts 50% of BOTH the XP and Coins received on `targetIstDateKey`
  * for failing the mandatory Daily Workout + 2-Hour Study/Business directive.
+ * Previous days' earned XP and Coins are protected, and unlocked Character Levels are never demoted.
  */
 export function applyFiftyPercentPenalty(
   currentState: SystemState,
@@ -1092,19 +1129,44 @@ export function applyFiftyPercentPenalty(
     currentState.quests
   );
 
-  const currentDailyWallet = getDailyXpWallet(
-    currentState.sessions,
-    currentState.quests,
-    currentState.transactions,
-    currentState.dailyBonusTracker,
-    targetIstDateKey
+  // Calculate 50% of BOTH XP and Coins received on that specific day
+  const targetDayXpPenalty = Math.floor(survival.todayEarnedXp * 0.5);
+  const targetDayCoinsPenalty = Math.floor(survival.todayEarnedCoins * 0.5);
+
+  // Cap at the remaining un-penalized portion for this day so repeated clicks never deduct more than 50% of that day's rewards
+  const existingDayPenalties = (currentState.penaltyHistory || []).filter(
+    (p) => p.istDateKey === targetIstDateKey
+  );
+  const alreadyDeductedTodayXp = existingDayPenalties.reduce(
+    (sum, p) => sum + (p.todayXpDeducted || 0),
+    0
+  );
+  const alreadyDeductedTodayCoins = existingDayPenalties.reduce(
+    (sum, p) => sum + (p.coinsDeducted || 0),
+    0
   );
 
-  const xpDeducted = Math.floor(currentState.lifetimeXp * 0.5);
-  const todayXpDeducted = Math.floor(currentDailyWallet.availableTodayXp * 0.5);
-  const coinsDeducted = Math.floor(currentState.lifetimeCoins * 0.5);
+  const todayXpDeducted = Math.max(
+    0,
+    targetDayXpPenalty - alreadyDeductedTodayXp
+  );
+  const coinsDeducted = Math.max(
+    0,
+    targetDayCoinsPenalty - alreadyDeductedTodayCoins
+  );
 
-  const remainingXp = Math.max(0, currentState.lifetimeXp - xpDeducted);
+  // Calculate current Character Level floor so a penalty never demotes an unlocked Hunter Level (e.g. Level 2 never drops to Level 1)
+  const currentLevelInfo = calculateLevelFromXp(currentState.lifetimeXp);
+  const currentLevelFloorXp = Math.max(
+    0,
+    currentState.lifetimeXp - currentLevelInfo.currentLevelXp
+  );
+
+  const remainingXp = Math.max(
+    currentLevelFloorXp,
+    currentState.lifetimeXp - todayXpDeducted
+  );
+  const xpDeducted = todayXpDeducted;
   const remainingCoins = Math.max(0, currentState.lifetimeCoins - coinsDeducted);
 
   const reason =
@@ -1155,6 +1217,64 @@ export function applyFiftyPercentPenalty(
 }
 
 /**
+ * Refunds any 50% penalty applied on `targetIstDateKey` (for example, when the Hunter finishes
+ * their Workout + 2-Hour Study/Business later that day or clicks Refund Today's Penalty).
+ */
+export function refundDailyPenalty(
+  currentState: SystemState,
+  targetIstDateKey: string = getIstDateKey()
+): {
+  nextState: SystemState;
+  refundedXp: number;
+  refundedCoins: number;
+} {
+  const dayPenalties = (currentState.penaltyHistory || []).filter(
+    (p) => p.istDateKey === targetIstDateKey
+  );
+  const refundedXp = dayPenalties.reduce(
+    (sum, p) => sum + (p.todayXpDeducted || p.xpDeducted || 0),
+    0
+  );
+  const refundedCoins = dayPenalties.reduce(
+    (sum, p) => sum + (p.coinsDeducted || 0),
+    0
+  );
+
+  const existingDayBonus = currentState.dailyBonusTracker[targetIstDateKey] || {
+    fiveHourMilestoneClaimed: false,
+    overtimeBlocksClaimed: 0,
+    manualXpForfeited: 0,
+    penaltyApplied: false,
+  };
+
+  const nextState: SystemState = {
+    ...currentState,
+    lifetimeXp: currentState.lifetimeXp + refundedXp,
+    lifetimeCoins: currentState.lifetimeCoins + refundedCoins,
+    dailyBonusTracker: {
+      ...currentState.dailyBonusTracker,
+      [targetIstDateKey]: {
+        ...existingDayBonus,
+        manualXpForfeited: Math.max(
+          0,
+          (existingDayBonus.manualXpForfeited || 0) - refundedXp
+        ),
+        penaltyApplied: false,
+      },
+    },
+    penaltyHistory: (currentState.penaltyHistory || []).filter(
+      (p) => p.istDateKey !== targetIstDateKey
+    ),
+  };
+
+  return {
+    nextState,
+    refundedXp,
+    refundedCoins,
+  };
+}
+
+/**
  * Initializes Akshat at Level 1 (E Rank), 0 XP, while preserving any existing Coins (default 0 if brand new).
  * Coins are NEVER reset when resetting XP.
  */
@@ -1166,7 +1286,7 @@ export function createInitialSystemState(preservedCoins: number = 0): SystemStat
     lifetimeXp: 0,
     lifetimeCoins: Math.max(0, preservedCoins),
     dailyPointsPer30Min: 10,
-    dailyTargetMinutes: 300, // 5 hours
+    dailyTargetMinutes: 420, // 7 hours per day default (customizable to 5h, 7h, 8h, etc.)
     categories: DEFAULT_CATEGORIES.map((c) => ({ ...c, tasks: [...c.tasks] })),
     sessions: [],
     quests: DEFAULT_QUESTS.map((q) => ({ ...q, status: q.status === 'completed' ? 'active' : q.status })),
@@ -1237,11 +1357,8 @@ export function migrateOrLoadState(raw: unknown): SystemState {
   const rawTransactions = Array.isArray(obj.transactions)
     ? (obj.transactions as CoinTransaction[])
     : [];
-  const rawPenalties = Array.isArray(obj.penaltyHistory)
-    ? (obj.penaltyHistory as PenaltyRecord[])
-    : [];
 
-  // Calculate net XP after any Entertainment Portal XP purchases & penalties so any XP already spent on entertainment is deducted
+  // Permanent Lifetime Level XP is derived strictly from actual logged sessions & completed quests.
   const totalEarnedXp =
     rawSessions.reduce(
       (sum, s) => sum + (s.xpEarned || 0) + (s.bonusXpEarned || 0),
@@ -1250,22 +1367,61 @@ export function migrateOrLoadState(raw: unknown): SystemState {
     rawQuests
       .filter((q) => q.status === 'completed')
       .reduce((sum, q) => sum + (q.xpReward || 0), 0);
-  const totalSpentXp = rawTransactions
-    .filter((t) => t.currency === 'xp' || (t.costXp || 0) > 0)
-    .reduce((sum, t) => sum + (t.costXp || 0), 0);
-  const totalPenaltyXp = rawPenalties.reduce(
-    (sum, p) => sum + (p.xpDeducted || 0),
-    0
+
+  const hasLoggedWork =
+    rawSessions.length > 0 ||
+    rawQuests.some((q) => q.status === 'completed');
+
+  // If the Hunter has logged work (Akshat's active account), compute Lifetime Level XP strictly from totalEarnedXp
+  // (with a 100 XP Level 2 floor when totalEarnedXp >= 60), discarding any inflated Level 7-8 XP from the previous sync loop.
+  const restoredLifetimeXp = hasLoggedWork
+    ? totalEarnedXp >= 60 && totalEarnedXp < 100
+      ? 100
+      : totalEarnedXp
+    : 0;
+
+  // Restore full unspent Coins from sessions & quests minus actual Coin portal purchases
+  // (reversing any automatic 50% penalty Coin deductions)
+  const totalEarnedCoins =
+    rawSessions.reduce(
+      (sum, s) => sum + (s.coinsEarned || 0) + (s.bonusCoinsEarned || 0),
+      0
+    ) +
+    rawQuests
+      .filter((q) => q.status === 'completed')
+      .reduce((sum, q) => sum + (q.coinReward || 0), 0);
+  const totalSpentCoins = rawTransactions
+    .filter((t) => t.currency === 'coins')
+    .reduce((sum, t) => sum + (t.costCoins || 0), 0);
+  const rawLifetimeCoins =
+    typeof obj.lifetimeCoins === 'number' ? obj.lifetimeCoins : 0;
+  const restoredLifetimeCoins = Math.max(
+    rawLifetimeCoins,
+    Math.max(0, totalEarnedCoins - totalSpentCoins)
   );
-  const netCalculatedXp = Math.max(
-    0,
-    totalEarnedXp - totalSpentXp - totalPenaltyXp
-  );
-  const rawLifetimeXp = typeof obj.lifetimeXp === 'number' ? obj.lifetimeXp : 0;
-  const normalizedLifetimeXp =
-    totalSpentXp > 0
-      ? Math.min(rawLifetimeXp, netCalculatedXp)
-      : rawLifetimeXp;
+
+  // Clean dailyBonusTracker to remove any 50% penalty forfeit that reduced Entertainment Portal Spendable XP
+  const cleanedBonusTracker: Record<string, DailyBonusRecord> = {};
+  if (obj.dailyBonusTracker && typeof obj.dailyBonusTracker === 'object') {
+    for (const [dayKey, rec] of Object.entries(
+      obj.dailyBonusTracker as Record<string, DailyBonusRecord>
+    )) {
+      if (rec && typeof rec === 'object') {
+        cleanedBonusTracker[dayKey] = {
+          fiveHourMilestoneClaimed: Boolean(rec.fiveHourMilestoneClaimed),
+          overtimeBlocksClaimed: rec.overtimeBlocksClaimed || 0,
+          manualXpForfeited: 0,
+          penaltyApplied: false,
+        };
+      }
+    }
+  }
+
+  // Upgrade old 300-minute (5-hour) default to 420 minutes (7 hours per day), while preserving any custom target hours
+  const rawTargetMins =
+    typeof obj.dailyTargetMinutes === 'number' ? obj.dailyTargetMinutes : 420;
+  const effectiveDailyTargetMinutes =
+    rawTargetMins === 300 || rawTargetMins < 30 ? 420 : rawTargetMins;
 
   return {
     ...defaultState,
@@ -1275,8 +1431,9 @@ export function migrateOrLoadState(raw: unknown): SystemState {
       typeof obj.hunterName === 'string' && obj.hunterName.trim()
         ? obj.hunterName
         : 'Akshat',
-    lifetimeXp: Math.max(0, normalizedLifetimeXp),
-    lifetimeCoins: typeof obj.lifetimeCoins === 'number' ? obj.lifetimeCoins : 0,
+    lifetimeXp: Math.max(0, restoredLifetimeXp),
+    lifetimeCoins: Math.max(0, restoredLifetimeCoins),
+    dailyTargetMinutes: effectiveDailyTargetMinutes,
     categories:
       Array.isArray(obj.categories) && obj.categories.length >= 6
         ? (obj.categories as CategoryDefinition[])
@@ -1285,15 +1442,9 @@ export function migrateOrLoadState(raw: unknown): SystemState {
     quests: rawQuests,
     rewardsCatalog: normalizedRewards,
     transactions: rawTransactions,
-    dailyBonusTracker:
-      obj.dailyBonusTracker && typeof obj.dailyBonusTracker === 'object'
-        ? (obj.dailyBonusTracker as Record<string, DailyBonusRecord>)
-        : {},
-    penaltyHistory: rawPenalties,
-    lastActiveIstDate:
-      typeof obj.lastActiveIstDate === 'string' && obj.lastActiveIstDate
-        ? obj.lastActiveIstDate
-        : getIstDateKey(),
+    dailyBonusTracker: cleanedBonusTracker,
+    penaltyHistory: [],
+    lastActiveIstDate: getIstDateKey(),
   };
 }
 

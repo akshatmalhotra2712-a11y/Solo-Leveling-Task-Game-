@@ -29,7 +29,10 @@ service cloud.firestore {
     }
 
     function isBootstrappedOwner() {
-      return isVerifiedUser() && request.auth.token.email == 'akshat17082003@gmail.com';
+      return isVerifiedUser() && (
+        request.auth.token.email == 'theakshat.ads@gmail.com' ||
+        request.auth.token.email == 'akshat17082003@gmail.com'
+      );
     }
 
     function canAccessSlot(userId) {

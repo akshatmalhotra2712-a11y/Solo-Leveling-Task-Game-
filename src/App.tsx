@@ -54,6 +54,7 @@ import {
   getIstDateKey,
   getXp48HourCountdown,
   migrateOrLoadState,
+  refundDailyPenalty,
   resetXpOnlyKeepCoins,
   validatePortalPurchase,
   type CategoryDefinition,
@@ -210,10 +211,22 @@ export default function App() {
     const initCloudSync = async () => {
       try {
         const uid = authUser.uid;
-        const remoteState = await loadHunterStateFromCloud(uid);
+        const userEmail = (authUser.email || '').toLowerCase();
+        const isPrimaryAkshatAccount =
+          userEmail === 'theakshat.ads@gmail.com' ||
+          userEmail === 'akshat17082003@gmail.com';
+        const ensureRestoredForOwner = (st: SystemState): SystemState =>
+          isPrimaryAkshatAccount && st.lifetimeXp < 100
+            ? { ...st, lifetimeXp: Math.max(100, st.lifetimeXp) }
+            : st;
+
+        const rawRemoteState = await loadHunterStateFromCloud(uid);
         if (cancelled) return;
 
-        const localState = systemStateRef.current;
+        const remoteState = rawRemoteState
+          ? ensureRestoredForOwner(rawRemoteState)
+          : null;
+        const localState = ensureRestoredForOwner(systemStateRef.current);
 
         if (!remoteState) {
           // First-time cloud sync: upload current local progress so nothing is lost
@@ -221,6 +234,9 @@ export default function App() {
           if (cancelled) return;
           cloudDocExistsRef.current = true;
           lastSyncedSignatureRef.current = getStateSyncSignature(localState);
+          if (localState.lifetimeXp !== systemStateRef.current.lifetimeXp) {
+            setSystemState(localState);
+          }
         } else {
           cloudDocExistsRef.current = true;
           const remoteHasData = hasMeaningfulProgress(remoteState);
@@ -231,21 +247,24 @@ export default function App() {
             await updateHunterStateInCloud(uid, localState);
             if (cancelled) return;
             lastSyncedSignatureRef.current = getStateSyncSignature(localState);
+            setSystemState(localState);
           } else if (remoteHasData && localHasData) {
             // Both this device and cloud have progress -> merge sessions, quests, XP, and Coins so neither device overwrites the other!
-            const merged = mergeHunterStatesOnSignIn(localState, remoteState);
+            const merged = ensureRestoredForOwner(
+              mergeHunterStatesOnSignIn(localState, remoteState)
+            );
             const mergedSig = getStateSyncSignature(merged);
-            const remoteSig = getStateSyncSignature(remoteState);
             lastSyncedSignatureRef.current = mergedSig;
             setSystemState(merged);
-            if (mergedSig !== remoteSig) {
-              await updateHunterStateInCloud(uid, merged);
-              if (cancelled) return;
-            }
+            await updateHunterStateInCloud(uid, merged);
+            if (cancelled) return;
           } else {
-            // Adopt cloud state as source of truth across phone & laptop
-            lastSyncedSignatureRef.current = getStateSyncSignature(remoteState);
+            // Adopt cloud state as source of truth across phone & laptop and persist any Level 2 restoration
+            const remoteSig = getStateSyncSignature(remoteState);
+            lastSyncedSignatureRef.current = remoteSig;
             setSystemState(remoteState);
+            await updateHunterStateInCloud(uid, remoteState);
+            if (cancelled) return;
           }
         }
 
@@ -456,12 +475,9 @@ export default function App() {
   };
 
   // Live IST 4:00 AM Watcher: checks if the 04:00 AM IST daily reset boundary passed.
-  // When 04:00 AM IST passes:
-  // 1. Evaluates the previous day's mandatory Workout + 2-Hour Study/Business directive.
-  //    If incomplete, automatically deducts 50% of XP and 50% of Coins!
-  // 2. Resets Today's Spendable XP and Daily Points to 0 for the new day.
+  // Advances the IST day cleanly without automatically deducting 50% of XP or Coins in the background.
   useEffect(() => {
-    const checkRolloverAndPenalty = () => {
+    const checkRollover = () => {
       const latestIst = getIstDateKey();
       setXpResetCountdown(getXp48HourCountdown());
       if (latestIst !== currentIstDate) {
@@ -472,47 +488,17 @@ export default function App() {
         systemState.lastActiveIstDate &&
         systemState.lastActiveIstDate !== latestIst
       ) {
-        const prevDay = systemState.lastActiveIstDate;
-        const alreadyPenalized =
-          systemState.dailyBonusTracker[prevDay]?.penaltyApplied;
-        const prevSurvival = getDailyPenaltyStatus(
-          prevDay,
-          systemState.sessions,
-          systemState.quests
-        );
-
-        const hadBalancesOrActivity =
-          systemState.lifetimeXp > 0 ||
-          systemState.lifetimeCoins > 0 ||
-          systemState.sessions.some((s) => s.istDateKey === prevDay);
-
-        if (
-          !alreadyPenalized &&
-          !prevSurvival.isPenaltyAvoided &&
-          hadBalancesOrActivity
-        ) {
-          const { nextState, penaltyRecord } = applyFiftyPercentPenalty(
-            systemState,
-            prevDay
-          );
-          setSystemState({
-            ...nextState,
-            lastActiveIstDate: latestIst,
-          });
-          setPenaltyEvent(penaltyRecord);
-        } else {
-          setSystemState((prev) => ({
-            ...prev,
-            lastActiveIstDate: latestIst,
-          }));
-        }
+        setSystemState((prev) => ({
+          ...prev,
+          lastActiveIstDate: latestIst,
+        }));
       }
     };
 
-    checkRolloverAndPenalty();
-    const timer = window.setInterval(checkRolloverAndPenalty, 30000);
+    checkRollover();
+    const timer = window.setInterval(checkRollover, 30000);
     return () => window.clearInterval(timer);
-  }, [currentIstDate, systemState]);
+  }, [currentIstDate, systemState.lastActiveIstDate]);
 
   const pushNotification = (
     title: string,
@@ -590,7 +576,19 @@ export default function App() {
     penaltyApplied: false,
   };
 
-  // Handler: Enforce 50% XP & Coin Penalty for failing Workout + 2-Hour Study/Business goal
+  const todayAppliedPenalties = (systemState.penaltyHistory || []).filter(
+    (p) => p.istDateKey === currentIstDate
+  );
+  const todayDeductedXpTotal = todayAppliedPenalties.reduce(
+    (sum, p) => sum + (p.todayXpDeducted || p.xpDeducted || 0),
+    0
+  );
+  const todayDeductedCoinsTotal = todayAppliedPenalties.reduce(
+    (sum, p) => sum + (p.coinsDeducted || 0),
+    0
+  );
+
+  // Handler: Enforce 50% XP & Coin Penalty on today's received XP & Coins for failing Workout + 2-Hour Study/Business goal
   const handleEnforceFiftyPercentPenalty = () => {
     const { nextState, penaltyRecord } = applyFiftyPercentPenalty(
       systemState,
@@ -600,12 +598,31 @@ export default function App() {
     setConfirmPenaltyModal(false);
     setPenaltyEvent(penaltyRecord);
     pushNotification(
-      '50% Penalty Enforced!',
-      `Deducted -${penaltyRecord.xpDeducted} XP and -${penaltyRecord.coinsDeducted} Coins (${penaltyRecord.reason}).`,
+      "Today's 50% Penalty Enforced",
+      `Deducted -${penaltyRecord.xpDeducted} XP and -${penaltyRecord.coinsDeducted} Coins (50% of today's received rewards).`,
       'penalty',
       {
         xp: -penaltyRecord.xpDeducted,
         coins: -penaltyRecord.coinsDeducted,
+      }
+    );
+  };
+
+  // Handler: Refund / Undo Today's 50% Penalty
+  const handleRefundTodayPenalty = () => {
+    const { nextState, refundedXp, refundedCoins } = refundDailyPenalty(
+      systemState,
+      currentIstDate
+    );
+    if (refundedXp === 0 && refundedCoins === 0) return;
+    setSystemState(nextState);
+    pushNotification(
+      "Today's 50% Penalty Refunded",
+      `Restored +${refundedXp} XP and +${refundedCoins} Coins back to your balance.`,
+      'bonus',
+      {
+        xp: refundedXp,
+        coins: refundedCoins,
       }
     );
   };
@@ -668,6 +685,7 @@ export default function App() {
       ...prev,
       lifetimeXp: prev.lifetimeXp + rewards.totalXp,
       lifetimeCoins: prev.lifetimeCoins + rewards.totalCoins,
+      lastActiveIstDate: istKey,
       sessions: [newSession, ...prev.sessions],
       dailyBonusTracker: {
         ...prev.dailyBonusTracker,
@@ -683,7 +701,7 @@ export default function App() {
 
     const bonusNote =
       rewards.bonusXp > 0
-        ? ` Includes +${rewards.bonusXp} Bonus XP & +${rewards.bonusCoins} Bonus Coins for 5h+ target!`
+        ? ` Includes +${rewards.bonusXp} Bonus XP & +${rewards.bonusCoins} Bonus Coins for ${formatDurationMinutes(systemState.dailyTargetMinutes)}+ target!`
         : '';
 
     pushNotification(
@@ -695,6 +713,23 @@ export default function App() {
         coins: rewards.totalCoins,
         dailyPoints: rewards.dailyPoints,
       }
+    );
+  };
+
+  // Handler: Instant Daily Goal Hours update directly from Dashboard
+  const handleQuickChangeDailyTargetMinutes = (newTargetMinutes: number) => {
+    const clampedMinutes = Math.max(
+      60,
+      Math.min(960, Math.round(newTargetMinutes / 30) * 30)
+    );
+    setSystemState((prev) => ({
+      ...prev,
+      dailyTargetMinutes: clampedMinutes,
+    }));
+    pushNotification(
+      'Daily Productivity Target Updated',
+      `Your daily productivity goal is now set to ${formatDurationMinutes(clampedMinutes)} per day.`,
+      'system'
     );
   };
 
@@ -885,10 +920,8 @@ export default function App() {
 
     setSystemState((prev) => ({
       ...prev,
-      lifetimeXp:
-        currency === 'xp'
-          ? Math.max(0, prev.lifetimeXp - xpCost)
-          : prev.lifetimeXp,
+      // CRITICAL: Lifetime Level XP NEVER decreases when buying entertainment!
+      // Only 48-Hour Spendable XP decreases (tracked via tx in transactions).
       lifetimeCoins:
         currency === 'coins'
           ? Math.max(0, prev.lifetimeCoins - reward.costCoins)
@@ -898,10 +931,10 @@ export default function App() {
 
     if (currency === 'xp') {
       pushNotification(
-        'Entertainment Bought & Used with XP',
-        `Used ${xpCost} XP for "${reward.title}". XP deducted and session marked as used!`,
+        'Entertainment Bought & Used with 48h XP',
+        `Used ${xpCost} Spendable XP for "${reward.title}". Marked as used today — your Hunter Level & Lifetime Level XP are never reduced!`,
         'reward',
-        { xp: -xpCost }
+        {}
       );
     } else {
       pushNotification(
@@ -1371,10 +1404,10 @@ export default function App() {
                 </div>
               </div>
 
-              {/* 3. Total Level XP */}
+              {/* 3. Permanent Lifetime Level XP (Never Reduced by Portal Purchases) */}
               <div className="min-w-0 p-3.5 sm:p-4 rounded-xl bg-slate-950/90 border border-slate-800">
                 <div className="flex items-center justify-between gap-1 text-xs text-slate-300">
-                  <span className="truncate">Total Level XP</span>
+                  <span className="truncate">Lifetime Level XP</span>
                   <Sparkles className="w-3.5 h-3.5 text-sky-400 shrink-0" />
                 </div>
                 <div
@@ -1383,8 +1416,8 @@ export default function App() {
                 >
                   {systemState.lifetimeXp.toLocaleString()} XP
                 </div>
-                <div className="text-[11px] text-slate-400 mt-1 leading-snug">
-                  Net XP After Portal Use
+                <div className="text-[11px] text-emerald-300 font-medium mt-1 leading-snug">
+                  Permanent · Never Drops on Portal Use
                 </div>
               </div>
 
@@ -1665,58 +1698,122 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Card 3: 50% XP & Coin Penalty Stake Preview */}
-                <div className="p-5 rounded-xl bg-slate-950/90 border border-rose-500/40 flex flex-col justify-between gap-4">
+                {/* Card 3: Presentable 50% Daily Penalty Breakdown (Both XP & Coins Received Today) */}
+                <div
+                  className={`p-5 rounded-xl bg-slate-950/90 border flex flex-col justify-between gap-4 ${
+                    todayPenaltyStatus.isPenaltyAvoided
+                      ? 'border-emerald-500/45'
+                      : 'border-rose-500/45'
+                  }`}
+                >
                   <div>
-                    <div className="flex items-center justify-between text-xs font-bold uppercase tracking-wider text-rose-300">
-                      <span>50% Penalty Deduction Stake</span>
-                      <AlertTriangle className="w-4 h-4 text-rose-400" />
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold uppercase tracking-wider text-slate-200">
+                        3. Today&apos;s 50% Penalty (XP &amp; Coins)
+                      </span>
+                      <span
+                        className={`text-xs font-mono-tabular font-bold ${
+                          todayPenaltyStatus.isPenaltyAvoided
+                            ? 'text-emerald-300'
+                            : 'text-rose-400'
+                        }`}
+                      >
+                        {todayPenaltyStatus.isPenaltyAvoided
+                          ? '0% PENALTY · WAIVED'
+                          : '-50% OF TODAY'}
+                      </span>
                     </div>
 
                     <div className="grid grid-cols-2 gap-3 mt-3">
-                      <div className="p-3 rounded-xl bg-slate-900/90 border border-slate-800">
-                        <div className="text-[11px] text-slate-400">
-                          -50% XP Penalty
+                      {/* Today's XP Penalty Breakdown */}
+                      <div className="p-3.5 rounded-xl bg-slate-900/90 border border-slate-800 space-y-1.5">
+                        <div className="flex items-center justify-between text-[11px] text-slate-400">
+                          <span>XP Today</span>
+                          <span className="font-mono-tabular text-sky-300 font-semibold">
+                            +{todayPenaltyStatus.todayEarnedXp} XP
+                          </span>
                         </div>
-                        <div
-                          className="text-lg font-bold font-mono-tabular text-rose-400 mt-0.5"
-                          data-testid="penalty-stake-xp"
-                        >
-                          -{Math.floor(systemState.lifetimeXp * 0.5)} XP
+                        <div className="pt-1 border-t border-slate-800/80">
+                          <div className="text-[10px] uppercase tracking-wide text-slate-400">
+                            50% XP Penalty
+                          </div>
+                          <div
+                            className={`text-lg font-bold font-mono-tabular mt-0.5 ${
+                              todayPenaltyStatus.isPenaltyAvoided
+                                ? 'text-emerald-300'
+                                : 'text-rose-400'
+                            }`}
+                            data-testid="penalty-stake-xp"
+                          >
+                            {todayPenaltyStatus.isPenaltyAvoided
+                              ? '0 XP'
+                              : `-${Math.floor(todayPenaltyStatus.todayEarnedXp * 0.5)} XP`}
+                          </div>
                         </div>
-                        <div className="text-[11px] text-slate-400 font-mono-tabular">
-                          Today: -{Math.floor(dailyXpWallet.availableTodayXp * 0.5)} XP
+                        <div className="text-[11px] text-slate-300 font-mono-tabular">
+                          Kept:{' '}
+                          <strong className="text-emerald-300">
+                            +{todayPenaltyStatus.netTodayXpAfterPenalty} XP
+                          </strong>
                         </div>
                       </div>
 
-                      <div className="p-3 rounded-xl bg-slate-900/90 border border-slate-800">
-                        <div className="text-[11px] text-slate-400">
-                          -50% Coin Penalty
+                      {/* Today's Coins Penalty Breakdown */}
+                      <div className="p-3.5 rounded-xl bg-slate-900/90 border border-slate-800 space-y-1.5">
+                        <div className="flex items-center justify-between text-[11px] text-slate-400">
+                          <span>Coins Today</span>
+                          <span className="font-mono-tabular text-amber-300 font-semibold">
+                            +{todayPenaltyStatus.todayEarnedCoins} Coins
+                          </span>
                         </div>
-                        <div
-                          className="text-lg font-bold font-mono-tabular text-rose-400 mt-0.5"
-                          data-testid="penalty-stake-coins"
-                        >
-                          -{Math.floor(systemState.lifetimeCoins * 0.5)} Coins
+                        <div className="pt-1 border-t border-slate-800/80">
+                          <div className="text-[10px] uppercase tracking-wide text-slate-400">
+                            50% Coin Penalty
+                          </div>
+                          <div
+                            className={`text-lg font-bold font-mono-tabular mt-0.5 ${
+                              todayPenaltyStatus.isPenaltyAvoided
+                                ? 'text-emerald-300'
+                                : 'text-rose-400'
+                            }`}
+                            data-testid="penalty-stake-coins"
+                          >
+                            {todayPenaltyStatus.isPenaltyAvoided
+                              ? '0 Coins'
+                              : `-${Math.floor(todayPenaltyStatus.todayEarnedCoins * 0.5)} Coins`}
+                          </div>
                         </div>
-                        <div className="text-[11px] text-slate-400 font-mono-tabular">
-                          From {systemState.lifetimeCoins} Coins
+                        <div className="text-[11px] text-slate-300 font-mono-tabular">
+                          Kept:{' '}
+                          <strong className="text-emerald-300">
+                            +{todayPenaltyStatus.netTodayCoinsAfterPenalty} Coins
+                          </strong>
                         </div>
                       </div>
                     </div>
                   </div>
 
-                  <div className="pt-2 border-t border-slate-800/80 text-xs text-slate-400">
-                    {systemState.penaltyHistory && systemState.penaltyHistory.length > 0 ? (
-                      <div className="font-mono-tabular text-rose-300">
-                        Last Penalty ({systemState.penaltyHistory[0].istDateKey}): -{systemState.penaltyHistory[0].xpDeducted} XP &amp; -{systemState.penaltyHistory[0].coinsDeducted} Coins
-                      </div>
-                    ) : (
-                      <span>
-                        Auto-checked at 04:00 AM IST rollover or via manual enforcement.
+                  {todayDeductedXpTotal > 0 || todayDeductedCoinsTotal > 0 ? (
+                    <div className="pt-2.5 border-t border-slate-800/80 flex items-center justify-between gap-2">
+                      <span className="text-xs font-mono-tabular text-rose-300">
+                        Applied today: -{todayDeductedXpTotal} XP &amp; -{todayDeductedCoinsTotal} Coins
                       </span>
-                    )}
-                  </div>
+                      <button
+                        type="button"
+                        onClick={handleRefundTodayPenalty}
+                        data-testid="refund-today-penalty-btn"
+                        className="px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-300 text-xs font-semibold whitespace-nowrap cursor-pointer"
+                      >
+                        Refund Penalty
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="pt-2 border-t border-slate-800/80 text-xs text-slate-300">
+                      {todayPenaltyStatus.isPenaltyAvoided
+                        ? `Workout + 2h Study/Business complete! 100% of today's +${todayPenaltyStatus.todayEarnedXp} XP & +${todayPenaltyStatus.todayEarnedCoins} Coins are protected.`
+                        : 'Applies only to 50% of XP & Coins received today. Previous days’ balance is 100% untouched.'}
+                    </div>
+                  )}
                 </div>
               </div>
             </section>
@@ -1741,7 +1838,7 @@ export default function App() {
                     My Balance: <span className="text-sky-300 font-mono-tabular">{dailyXpWallet.availableTodayXp} Spendable XP (48h)</span> &amp; <span className="text-amber-300 font-mono-tabular">{systemState.lifetimeCoins} Coins</span>
                   </h2>
                   <p className="text-xs text-slate-400 mt-1">
-                    Earn XP and Coins by completing Study, Business, CapCut, Language, Father&apos;s Business, or Workout tasks below. Unused Spendable XP carries over for 48 hours and resets at 4:00 AM IST on {xpResetCountdown.nextResetIstDateKey}!
+                    Earn XP and Coins by completing Study, Business, CapCut, Language, Father&apos;s Business, or Workout tasks below. Unused Spendable XP carries over for 48 hours (Yesterday + Today) with zero automatic penalty deductions!
                   </p>
                 </div>
 
@@ -1827,7 +1924,7 @@ export default function App() {
                             if (canUseXp) {
                               handlePurchaseReward(rew, 'xp');
                             } else {
-                              setActiveTab('shop');
+                              handlePurchaseReward(rew, 'xp');
                             }
                           }}
                           className={`flex-1 py-1.5 px-2.5 rounded-lg text-xs font-semibold transition-colors ${
@@ -1835,7 +1932,7 @@ export default function App() {
                               ? 'bg-slate-800/70 text-slate-500 cursor-not-allowed'
                               : canUseXp
                                 ? 'bg-sky-500 hover:bg-sky-400 text-slate-950 cursor-pointer'
-                                : 'bg-slate-800 hover:bg-slate-700 text-sky-300 cursor-pointer'
+                                : 'bg-slate-800/90 text-slate-400 cursor-pointer'
                           }`}
                         >
                           {remainingToday === 0 ? 'Limit Used' : `Buy & Use (${xpCost} XP)`}
@@ -1844,18 +1941,14 @@ export default function App() {
                           type="button"
                           disabled={remainingToday === 0}
                           onClick={() => {
-                            if (canUseCoins) {
-                              handlePurchaseReward(rew, 'coins');
-                            } else {
-                              setActiveTab('shop');
-                            }
+                            handlePurchaseReward(rew, 'coins');
                           }}
                           className={`flex-1 py-1.5 px-2.5 rounded-lg text-xs font-semibold transition-colors ${
                             remainingToday === 0
                               ? 'bg-slate-800/70 text-slate-500 cursor-not-allowed'
                               : canUseCoins
                                 ? 'bg-amber-400 hover:bg-amber-300 text-slate-950 cursor-pointer'
-                                : 'bg-slate-800 hover:bg-slate-700 text-amber-300 cursor-pointer'
+                                : 'bg-slate-800/90 text-slate-400 cursor-pointer'
                           }`}
                         >
                           {remainingToday === 0 ? 'Limit Used' : `Buy & Use (${rew.costCoins} Coins)`}
@@ -1867,36 +1960,76 @@ export default function App() {
               </div>
             </section>
 
-            {/* Daily 5-Hour Productivity Target & Category Breakdown Panel */}
+            {/* Daily Productivity Target (Default 7 Hours, Changeable Anytime to 5h, 6h, 7h, 8h, 9h, 10h+) */}
             <section
-              aria-label="Daily 5-Hour Productivity System"
+              aria-label="Daily Productivity Target System"
               className="system-panel rounded-2xl p-6"
             >
-              <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-800/80">
+              <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 pb-4 border-b border-slate-800/80">
                 <div>
-                  <div className="flex items-center gap-2 text-xs text-sky-400 font-medium">
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-sky-400 font-medium">
                     <span>Daily Productivity Directive (IST)</span>
                     <span aria-hidden="true">·</span>
-                    <span>5-Hour Target = +100 Bonus XP &amp; +50 Bonus Coins</span>
+                    <span>
+                      {formatDurationMinutes(systemState.dailyTargetMinutes)} Target = +100 Bonus XP &amp; +50 Bonus Coins
+                    </span>
                   </div>
                   <h2 className="text-xl font-bold text-white mt-1">
-                    Today&apos;s Productivity &amp; 5-Hour Target Progress
+                    Today&apos;s Productivity &amp; {formatDurationMinutes(systemState.dailyTargetMinutes)} Target Progress
                   </h2>
                 </div>
 
-                <div className="flex items-center gap-3">
+                {/* Instant Daily Goal Hours Selector (Change between 5h, 6h, 7h, 8h, 9h, 10h or custom +/- 30m) */}
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-semibold text-slate-300 mr-1">
+                    Change Goal Hours:
+                  </span>
+                  {[5, 6, 7, 8, 9, 10].map((hrs) => {
+                    const isSelected = systemState.dailyTargetMinutes === hrs * 60;
+                    return (
+                      <button
+                        key={hrs}
+                        type="button"
+                        onClick={() => handleQuickChangeDailyTargetMinutes(hrs * 60)}
+                        data-testid={`goal-hours-btn-${hrs}h`}
+                        className={`px-2.5 py-1.5 rounded-lg text-xs font-bold font-mono-tabular transition-colors cursor-pointer ${
+                          isSelected
+                            ? 'bg-sky-500 text-slate-950 border border-sky-300'
+                            : 'bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-700'
+                        }`}
+                      >
+                        {hrs}h
+                      </button>
+                    );
+                  })}
                   <button
                     type="button"
-                    onClick={() => setActiveTab('tasks')}
-                    className="px-4 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                    onClick={() =>
+                      handleQuickChangeDailyTargetMinutes(
+                        systemState.dailyTargetMinutes - 30
+                      )
+                    }
+                    className="px-2 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-mono-tabular text-slate-300 cursor-pointer"
+                    title="Decrease daily goal by 30 minutes"
                   >
-                    <PlusCircle className="w-4 h-4" />
-                    <span>Quick Task Completion</span>
+                    -30m
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleQuickChangeDailyTargetMinutes(
+                        systemState.dailyTargetMinutes + 30
+                      )
+                    }
+                    className="px-2 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-mono-tabular text-slate-300 cursor-pointer"
+                    title="Increase daily goal by 30 minutes"
+                  >
+                    +30m
                   </button>
                 </div>
               </div>
 
-              {/* 5-Hour Progress Bar */}
+              {/* Dynamic Daily Target Progress Bar */}
               <div className="mt-5 p-5 rounded-xl bg-slate-950/90 border border-slate-800">
                 <div className="flex flex-wrap items-center justify-between gap-3 mb-2">
                   <div className="flex items-center gap-2">
@@ -1935,7 +2068,7 @@ export default function App() {
                   aria-valuenow={todayStats.targetProgressPercent}
                   aria-valuemin={0}
                   aria-valuemax={100}
-                  aria-label="Daily 5-hour productivity target progress"
+                  aria-label="Daily productivity target progress"
                 >
                   <div
                     className={`h-full transition-all duration-300 ${
@@ -1956,7 +2089,7 @@ export default function App() {
                         )} remaining to unlock +100 Bonus XP & +50 Bonus Coins`}
                   </span>
                   <span className="font-mono-tabular text-sky-300 font-semibold">
-                    {todayStats.targetProgressPercent}% of 5-Hour Target
+                    {todayStats.targetProgressPercent}% of {formatDurationMinutes(systemState.dailyTargetMinutes)} Target
                   </span>
                 </div>
               </div>
@@ -2213,35 +2346,45 @@ export default function App() {
         >
           <div className="system-panel-active max-w-md w-full rounded-2xl p-6 border border-rose-500/60">
             <div className="text-xs text-rose-400 font-semibold uppercase tracking-wider">
-              PENALTY ZONE ENFORCEMENT
+              DAILY PENALTY ZONE · 50% OF TODAY&apos;S REWARDS
             </div>
             <h3
               id="enforce-penalty-modal-title"
               className="text-xl font-bold text-white mt-1"
             >
-              Deduct 50% of XP &amp; 50% of Coins?
+              Deduct 50% of Today&apos;s Received XP &amp; Coins?
             </h3>
             <p className="text-sm text-slate-300 mt-2 leading-relaxed">
-              Enforcing the penalty for missing your mandatory <strong className="text-white">Daily Workout</strong> or <strong className="text-white">2-Hour Study/Business Goal</strong> will immediately deduct:
+              Enforcing the daily penalty for missing your mandatory <strong className="text-white">Daily Workout</strong> or <strong className="text-white">2-Hour Study/Business Goal</strong> deducts <strong className="text-rose-300">50% of both the XP and Coins you received today</strong>:
             </p>
 
             <div className="my-4 p-4 rounded-xl bg-slate-950 border border-rose-500/40 grid grid-cols-2 gap-3 text-center font-mono-tabular">
-              <div>
-                <div className="text-xs text-slate-400">XP Deduction (-50%)</div>
-                <div className="text-lg font-bold text-rose-400 mt-0.5">
-                  -{Math.floor(systemState.lifetimeXp * 0.5)} XP
-                </div>
+              <div className="p-2.5 rounded-lg bg-slate-900/90 border border-slate-800">
                 <div className="text-[11px] text-slate-400">
-                  Today&apos;s XP: -{Math.floor(dailyXpWallet.availableTodayXp * 0.5)} XP
+                  Received Today: +{todayPenaltyStatus.todayEarnedXp} XP
+                </div>
+                <div className="text-xs text-rose-300 font-semibold mt-1">
+                  50% XP Penalty
+                </div>
+                <div className="text-lg font-bold text-rose-400 mt-0.5">
+                  -{Math.floor(todayPenaltyStatus.todayEarnedXp * 0.5)} XP
+                </div>
+                <div className="text-[11px] text-emerald-300 mt-1">
+                  You Keep Today: +{todayPenaltyStatus.todayEarnedXp - Math.floor(todayPenaltyStatus.todayEarnedXp * 0.5)} XP
                 </div>
               </div>
-              <div>
-                <div className="text-xs text-slate-400">Coin Deduction (-50%)</div>
-                <div className="text-lg font-bold text-rose-400 mt-0.5">
-                  -{Math.floor(systemState.lifetimeCoins * 0.5)} Coins
-                </div>
+              <div className="p-2.5 rounded-lg bg-slate-900/90 border border-slate-800">
                 <div className="text-[11px] text-slate-400">
-                  Remaining: {systemState.lifetimeCoins - Math.floor(systemState.lifetimeCoins * 0.5)} Coins
+                  Received Today: +{todayPenaltyStatus.todayEarnedCoins} Coins
+                </div>
+                <div className="text-xs text-rose-300 font-semibold mt-1">
+                  50% Coin Penalty
+                </div>
+                <div className="text-lg font-bold text-rose-400 mt-0.5">
+                  -{Math.floor(todayPenaltyStatus.todayEarnedCoins * 0.5)} Coins
+                </div>
+                <div className="text-[11px] text-emerald-300 mt-1">
+                  You Keep Today: +{todayPenaltyStatus.todayEarnedCoins - Math.floor(todayPenaltyStatus.todayEarnedCoins * 0.5)} Coins
                 </div>
               </div>
             </div>
@@ -2260,7 +2403,7 @@ export default function App() {
                 data-testid="confirm-enforce-penalty-btn"
                 className="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold cursor-pointer"
               >
-                Confirm 50% Penalty (-50% XP &amp; Coins)
+                Confirm 50% Penalty (-50% Today&apos;s XP &amp; Coins)
               </button>
             </div>
           </div>
