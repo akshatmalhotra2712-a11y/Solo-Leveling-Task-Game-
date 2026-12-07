@@ -134,7 +134,7 @@ export const StatisticsPanel: React.FC<StatisticsPanelProps> = ({
             <div className="flex items-center gap-2 text-xs text-sky-300 font-medium">
               <span>Permanent Hunter Ledger</span>
               <span aria-hidden="true">·</span>
-              <span>Spendable XP Resets Every 48 Hours (04:00 AM IST) · Daily Points Reset Daily</span>
+              <span>Spendable XP &amp; Coins Never Auto-Reset · Daily Points Reset Daily</span>
             </div>
             <h2 className="text-2xl sm:text-3xl font-bold text-white mt-1 tracking-tight">
               TOTAL TIME INVESTED:{' '}

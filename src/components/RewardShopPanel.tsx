@@ -19,7 +19,6 @@ import {
 import {
   getIstDateKey,
   getRewardAllowanceStatus,
-  getXp48HourCountdown,
   validatePortalPurchase,
   type CoinTransaction,
   type DailyXpWalletInfo,
@@ -105,7 +104,6 @@ export const RewardShopPanel: React.FC<RewardShopPanelProps> = ({
   }, [activePortalPass?.isRunning]);
 
   const todayIst = getIstDateKey();
-  const xp48hCountdown = getXp48HourCountdown();
   const todaysUnlocks = transactions.filter((t) => t.istDateKey === todayIst);
 
   const renderRewardIcon = (type: RewardCategoryType) => {
@@ -183,7 +181,7 @@ export const RewardShopPanel: React.FC<RewardShopPanelProps> = ({
               XP &amp; Coin Entertainment Portal
             </h2>
             <p className="text-xs sm:text-sm text-slate-300 mt-1">
-              Spend your earned <strong className="text-sky-300">48-Hour Spendable XP</strong> or <strong className="text-amber-300">Coins</strong> to buy &amp; immediately use an entertainment reward. Once bought, it is <strong className="text-emerald-300">immediately counted as used</strong> and its XP or Coin cost is deducted. Unused Spendable XP resets to <strong className="text-white">0 XP</strong> every <strong className="text-amber-300">48 hours</strong> at 4:00 AM IST (<strong className="text-amber-300 font-mono-tabular">{xp48hCountdown.formatted}</strong> left).
+              Spend your earned <strong className="text-sky-300">Spendable XP</strong> or <strong className="text-amber-300">Coins</strong> to buy &amp; immediately use an entertainment reward. Once bought, it is <strong className="text-emerald-300">immediately counted as used</strong> and its XP or Coin cost is deducted. Your unused Spendable XP <strong className="text-emerald-300">never auto-resets</strong> and stays available until you spend it.
             </p>
           </div>
 
@@ -199,11 +197,11 @@ export const RewardShopPanel: React.FC<RewardShopPanelProps> = ({
 
         {/* How Much XP & Coins I Have — 3-Card Wallet Readout */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mt-5">
-          {/* Card 1: 48-Hour Spendable XP (Resets Every 48 Hours at 04:00 AM IST if Not Used) */}
+          {/* Card 1: Spendable XP (Never Auto-Resets) */}
           <div className="p-5 rounded-xl bg-slate-950/90 border border-sky-500/45 flex flex-col justify-between">
             <div>
               <div className="flex items-center justify-between text-xs text-sky-300 font-medium">
-                <span>SPENDABLE XP (48-HOUR CYCLE)</span>
+                <span>SPENDABLE XP (PORTAL BALANCE)</span>
                 <Zap className="w-4 h-4 text-sky-400" />
               </div>
               <div
@@ -213,13 +211,13 @@ export const RewardShopPanel: React.FC<RewardShopPanelProps> = ({
                 {dailyXpWallet.availableTodayXp} XP
               </div>
               <div className="text-xs text-slate-400 font-mono-tabular mt-1">
-                48h Earned: +{dailyXpWallet.earnedTodayXp} XP · Used: -{dailyXpWallet.spentTodayXp} XP (Day {dailyXpWallet.cycleWindow.dayNumberInCycle}/2)
+                Total Earned: +{dailyXpWallet.earnedTodayXp} XP · Used: -{dailyXpWallet.spentTodayXp} XP
               </div>
             </div>
 
             <div className="mt-3 pt-3 border-t border-slate-800/80 flex items-center justify-between gap-2">
-              <span className="text-[11px] text-amber-300/90 font-mono-tabular">
-                Resets every 48h · {xp48hCountdown.formatted} left
+              <span className="text-[11px] text-emerald-300 font-medium">
+                Never auto-resets · Stays until spent
               </span>
               {dailyXpWallet.availableTodayXp > 0 && !confirmResetDailyXp && (
                 <button
@@ -466,11 +464,11 @@ export const RewardShopPanel: React.FC<RewardShopPanelProps> = ({
           <div>
             <div className="text-xs text-sky-400 font-medium">Select Entertainment Portal</div>
             <h3 className="text-lg font-bold text-white mt-0.5">
-              Unlock with 48-Hour Spendable XP or Lifetime Coins
+              Unlock with Spendable XP or Lifetime Coins
             </h3>
           </div>
           <div className="text-xs font-mono-tabular text-slate-300">
-            48h Spendable XP: <strong className="text-sky-300">{dailyXpWallet.availableTodayXp} XP</strong> · Coins: <strong className="text-amber-300">{lifetimeCoins} Coins</strong>
+            Spendable XP: <strong className="text-sky-300">{dailyXpWallet.availableTodayXp} XP</strong> · Coins: <strong className="text-amber-300">{lifetimeCoins} Coins</strong>
           </div>
         </div>
 
@@ -624,7 +622,7 @@ export const RewardShopPanel: React.FC<RewardShopPanelProps> = ({
               </h3>
             </div>
             <span className="text-xs text-slate-400 font-mono-tabular">
-              Used in 48h Cycle: {dailyXpWallet.spentTodayXp} XP
+              Total XP Used in Portal: {dailyXpWallet.spentTodayXp} XP
             </span>
           </div>
 
@@ -748,11 +746,11 @@ export const RewardShopPanel: React.FC<RewardShopPanelProps> = ({
                       confirmingPurchase.reward.costCoins * 2}{' '}
                     XP
                   </strong>{' '}
-                  from your <strong className="text-white">48-Hour Spendable XP</strong>. Your permanent <strong className="text-emerald-300">Hunter Level &amp; Lifetime Level XP ({lifetimeXp} XP) will NEVER decrease</strong>.
+                  from your <strong className="text-white">Spendable XP</strong>. Your permanent <strong className="text-emerald-300">Hunter Level &amp; Lifetime Level XP ({lifetimeXp} XP) will NEVER decrease</strong>.
                 </p>
                 <div className="my-4 p-3.5 rounded-xl bg-slate-900/90 border border-slate-800 space-y-2 text-xs">
                   <div className="flex items-center justify-between">
-                    <span className="text-slate-400">48h Spendable XP Remaining:</span>
+                    <span className="text-slate-400">Spendable XP Remaining:</span>
                     <span className="font-mono-tabular font-bold text-sky-300">
                       {Math.max(
                         0,

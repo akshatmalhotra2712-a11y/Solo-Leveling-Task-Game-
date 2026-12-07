@@ -17,6 +17,10 @@ import {
   createInitialSystemState,
   migrateOrLoadState,
   resetXpOnlyKeepCoins,
+  getCumulativeXpForLevel,
+  getRankUpMilestonesStatus,
+  evaluateRankUpRewardsOnXpGain,
+  claimRankUpReward,
   type ActivitySession,
   type CoinTransaction,
 } from './levelingEngine';
@@ -203,10 +207,11 @@ test('resetXpOnlyKeepCoins resets both Today Spendable XP and Lifetime XP to 0 w
   assert.equal(afterReset.lifetimeCoins, 275);
 });
 
-test('Spendable XP carries over for 48 hours (Day 1 -> Day 2) and resets to 0 after 48 hours (Day 3 at 04:00 AM IST)', () => {
-  const day1 = '2026-12-02'; // Day 1 of 48h cycle
-  const day2 = '2026-12-03'; // Day 2 of same 48h cycle (24 hours later -> XP MUST persist!)
-  const day3 = '2026-12-04'; // 48 hours later at 04:00 AM IST -> unused XP MUST reset to 0!
+test('Spendable XP never auto-refreshes or expires after 48 hours (persists indefinitely across Day 1, Day 2, Day 3, and beyond)', () => {
+  const day1 = '2026-12-02';
+  const day2 = '2026-12-03';
+  const day3 = '2026-12-04'; // 48 hours later -> XP MUST STILL persist!
+  const day10 = '2026-12-12'; // 10 days later -> XP MUST STILL persist!
 
   // On day1, user earns 80 XP from 2 hours of study
   const sessions: ActivitySession[] = [
@@ -251,18 +256,23 @@ test('Spendable XP carries over for 48 hours (Day 1 -> Day 2) and resets to 0 af
   assert.equal(walletDay1.earnedTodayXp, 80);
   assert.equal(walletDay1.spentTodayXp, 20);
   assert.equal(walletDay1.availableTodayXp, 60);
-  assert.equal(walletDay1.cycleWindow.dayNumberInCycle, 1);
+  assert.equal(walletDay1.expiredPreviousDaysXp, 0);
 
-  // Day 2 (24 hours later): still inside the 48-hour window! Unused 60 XP is STILL available!
+  // Day 2 (24 hours later): unused 60 XP is STILL available
   const walletDay2 = getDailyXpWallet(sessions, [], txDay1, {}, day2);
   assert.equal(walletDay2.availableTodayXp, 60);
-  assert.equal(walletDay2.cycleWindow.dayNumberInCycle, 2);
+  assert.equal(walletDay2.expiredPreviousDaysXp, 0);
 
-  // Day 3 (48 hours passed at 04:00 AM IST): unused 60 XP expires and available XP resets to 0!
+  // Day 3 (48 hours later): unused 60 XP STILL persists (no 48h refresh/expiration!)
   const walletDay3 = getDailyXpWallet(sessions, [], txDay1, {}, day3);
-  assert.equal(walletDay3.earnedTodayXp, 0);
-  assert.equal(walletDay3.availableTodayXp, 0);
-  assert.equal(walletDay3.expiredPreviousDaysXp, 60);
+  assert.equal(walletDay3.earnedTodayXp, 80);
+  assert.equal(walletDay3.availableTodayXp, 60);
+  assert.equal(walletDay3.expiredPreviousDaysXp, 0);
+
+  // Day 10 (10 days later): unused 60 XP STILL persists
+  const walletDay10 = getDailyXpWallet(sessions, [], txDay1, {}, day10);
+  assert.equal(walletDay10.availableTodayXp, 60);
+  assert.equal(walletDay10.expiredPreviousDaysXp, 0);
 });
 
 test('Entertainment Portal allows redeeming rewards with Today XP or Coins and enforces daily limits', () => {
@@ -633,4 +643,58 @@ test('Daily target defaults to 7 hours (420m), preserves custom goal hours (e.g.
   });
   assert.equal(custom8HourState.dailyTargetMinutes, 480);
 });
+
+test('Rank-Up Rewards unlock when Hunter Rank advances (E Rank -> D Rank at Level 6, D Rank -> C Rank at Level 11) and award bonus XP, Coins, and Rank Titles', () => {
+  const istKey = '2026-12-07';
+  const xpForLevel6 = getCumulativeXpForLevel(6); // 971 XP needed for Level 6 (D Rank)
+  assert.equal(xpForLevel6, 971);
+  assert.equal(calculateLevelFromXp(xpForLevel6 - 10).level, 5);
+  assert.equal(calculateLevelFromXp(xpForLevel6 - 10).rank, 'E Rank');
+  assert.equal(calculateLevelFromXp(xpForLevel6).level, 6);
+  assert.equal(calculateLevelFromXp(xpForLevel6).rank, 'D Rank');
+
+  // At 951 XP (Level 5, E Rank), E->D Rank reward is not yet unlocked
+  const statusesAtLv5 = getRankUpMilestonesStatus(951, []);
+  const eToDAtLv5 = statusesAtLv5.find((s) => s.id === 'rank-reward-d')!;
+  assert.equal(eToDAtLv5.isUnlocked, false);
+  assert.equal(eToDAtLv5.isClaimed, false);
+  assert.equal(eToDAtLv5.xpRemaining, 20);
+
+  // Crossing from 951 XP (Level 5, E Rank) to 980 XP (Level 6, D Rank) automatically triggers E Rank -> D Rank reward (+150 XP, +100 Coins)
+  const evalResult = evaluateRankUpRewardsOnXpGain(951, 980, [], istKey);
+  assert.equal(evalResult.unlockedMilestones.length, 1);
+  assert.equal(evalResult.unlockedMilestones[0].fromRank, 'E Rank');
+  assert.equal(evalResult.unlockedMilestones[0].toRank, 'D Rank');
+  assert.equal(evalResult.totalRankBonusXp, 150);
+  assert.equal(evalResult.totalRankBonusCoins, 100);
+  assert.equal(evalResult.newRankRewardQuests.length, 1);
+  assert.equal(evalResult.newRankRewardQuests[0].id, 'rank-reward-d');
+
+  // Re-evaluating with the claimed quest does not double-claim E->D
+  const repeatEval = evaluateRankUpRewardsOnXpGain(
+    980,
+    1100,
+    evalResult.newRankRewardQuests,
+    istKey
+  );
+  assert.equal(repeatEval.unlockedMilestones.length, 0);
+
+  // Manual claim via claimRankUpReward also works cleanly if a Hunter reaches Level 6+ without having claimed yet
+  const stateAtLevel6Unclaimed = {
+    ...createInitialSystemState(50),
+    lifetimeXp: 1000,
+    quests: [],
+  };
+  const { nextState, claimedMilestone } = claimRankUpReward(
+    stateAtLevel6Unclaimed,
+    'rank-reward-d',
+    istKey
+  );
+  assert.ok(claimedMilestone);
+  assert.equal(claimedMilestone.toRank, 'D Rank');
+  assert.equal(nextState.lifetimeXp, 1000 + 150);
+  assert.equal(nextState.lifetimeCoins, 50 + 100);
+  assert.equal(nextState.hunterTitle, 'D-Rank Dungeon Striker');
+});
+
 

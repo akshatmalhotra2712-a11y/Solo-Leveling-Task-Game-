@@ -6,6 +6,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
   AlertTriangle,
+  Bell,
   BookOpen,
   Briefcase,
   Building2,
@@ -14,12 +15,14 @@ import {
   Cloud,
   CloudOff,
   Coins,
+  Crown,
   Dumbbell,
   Film,
   Flame,
   Gift,
   Languages,
   Layers,
+  Lock,
   LogIn,
   LogOut,
   PlusCircle,
@@ -28,6 +31,7 @@ import {
   Shield,
   Sparkles,
   Swords,
+  Trash2,
   Zap,
 } from 'lucide-react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
@@ -45,14 +49,16 @@ import {
   applyFiftyPercentPenalty,
   calculateLevelFromXp,
   calculateTaskRewards,
+  claimRankUpReward,
   createInitialSystemState,
+  evaluateRankUpRewardsOnXpGain,
   formatDurationMinutes,
   formatTotalHours,
   getDailyPenaltyStatus,
   getDailyXpWallet,
   getDaySummaryStats,
   getIstDateKey,
-  getXp48HourCountdown,
+  getRankUpMilestonesStatus,
   migrateOrLoadState,
   refundDailyPenalty,
   resetXpOnlyKeepCoins,
@@ -61,6 +67,7 @@ import {
   type PaymentCurrency,
   type PenaltyRecord,
   type QuestDifficulty,
+  type RankUpMilestone,
   type RewardShopItem,
   type SystemState,
 } from './lib/levelingEngine';
@@ -78,6 +85,7 @@ import {
 } from './components/SystemOverlays';
 
 const STORAGE_KEY_V3_FRESH = 'solo_leveling_system_state_v3_fresh';
+const NOTIF_HISTORY_STORAGE_KEY = 'solo_leveling_notif_history_v1';
 const LEGACY_KEYS = [
   'solo_leveling_system_state_v1',
   'solo_leveling_system_state_v2',
@@ -144,8 +152,37 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
   const [currentIstDate, setCurrentIstDate] = useState<string>(() => getIstDateKey());
-  const [xpResetCountdown, setXpResetCountdown] = useState(() => getXp48HourCountdown());
   const [notifications, setNotifications] = useState<SystemNotification[]>([]);
+  const [notificationHistory, setNotificationHistory] = useState<
+    SystemNotification[]
+  >(() => {
+    try {
+      const saved = window.localStorage.getItem(NOTIF_HISTORY_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return parsed;
+        }
+      }
+    } catch {
+      // Ignore storage read errors
+    }
+    return [
+      {
+        id: 'notif-init-rank-rewards',
+        title: 'Rank-Up Rewards & Auto-Fade Notifications Active',
+        message:
+          'Advancing ranks (e.g. E Rank → D Rank at Lv. 6) awards bonus XP, Coins & a new Hunter Title. Notifications auto-fade after 4s and stay saved in this Notification Area.',
+        type: 'rank_up',
+        xpDelta: 150,
+        coinsDelta: 100,
+        createdAt: 'Just now',
+      },
+    ];
+  });
+  const [isNotificationCenterOpen, setIsNotificationCenterOpen] =
+    useState<boolean>(false);
+  const [unreadNotifCount, setUnreadNotifCount] = useState<number>(1);
   const [levelUpEvent, setLevelUpEvent] = useState<LevelUpEvent | null>(null);
   const [dailyTargetEvent, setDailyTargetEvent] =
     useState<DailyTargetCompletedEvent | null>(null);
@@ -183,6 +220,17 @@ export default function App() {
       // Ignore storage quota issues in restricted environments
     }
   }, [systemState]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        NOTIF_HISTORY_STORAGE_KEY,
+        JSON.stringify(notificationHistory.slice(0, 50))
+      );
+    } catch {
+      // Ignore storage quota issues
+    }
+  }, [notificationHistory]);
 
   // Listen for Firebase Auth state changes (Google Sign-In)
   useEffect(() => {
@@ -479,7 +527,6 @@ export default function App() {
   useEffect(() => {
     const checkRollover = () => {
       const latestIst = getIstDateKey();
-      setXpResetCountdown(getXp48HourCountdown());
       if (latestIst !== currentIstDate) {
         setCurrentIstDate(latestIst);
       }
@@ -507,37 +554,87 @@ export default function App() {
     deltas?: { xp?: number; coins?: number; dailyPoints?: number }
   ) => {
     const id = `notif-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    setNotifications((prev) => [
-      {
-        id,
-        title,
-        message,
-        type,
-        xpDelta: deltas?.xp,
-        coinsDelta: deltas?.coins,
-        dailyPointsDelta: deltas?.dailyPoints,
-      },
-      ...prev.slice(0, 3),
-    ]);
+    const timestamp = new Date().toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+
+    const newNotif: SystemNotification = {
+      id,
+      title,
+      message,
+      type,
+      xpDelta: deltas?.xp,
+      coinsDelta: deltas?.coins,
+      dailyPointsDelta: deltas?.dailyPoints,
+      createdAt: timestamp,
+      isFadingOut: false,
+    };
+
+    setNotifications((prev) => [newNotif, ...prev.slice(0, 2)]);
+    setNotificationHistory((prev) => [newNotif, ...prev.slice(0, 49)]);
+    setUnreadNotifCount((prev) => prev + 1);
+
+    // Automatically fade out after 3.8s and dismiss at 4.3s so the user never has to manually cut it
+    window.setTimeout(() => {
+      setNotifications((prev) =>
+        prev.map((n) => (n.id === id ? { ...n, isFadingOut: true } : n))
+      );
+    }, 3800);
+
+    window.setTimeout(() => {
+      setNotifications((prev) => prev.filter((n) => n.id !== id));
+    }, 4300);
   };
 
   const dismissNotification = (id: string) => {
     setNotifications((prev) => prev.filter((n) => n.id !== id));
   };
 
-  const checkAndTriggerLevelUp = (previousXp: number, xpAdded: number) => {
+  const handleOpenNotificationArea = () => {
+    setIsNotificationCenterOpen(true);
+    setUnreadNotifCount(0);
+  };
+
+  const handleClearAllNotifications = () => {
+    setNotifications([]);
+    setNotificationHistory([]);
+    setUnreadNotifCount(0);
+  };
+
+  const handleDeleteHistoryNotification = (id: string) => {
+    setNotifications((prev) => prev.filter((n) => n.id !== id));
+    setNotificationHistory((prev) => prev.filter((n) => n.id !== id));
+  };
+
+  const checkAndTriggerLevelUp = (
+    previousXp: number,
+    xpAdded: number,
+    rankUpResult?: {
+      unlockedMilestones: RankUpMilestone[];
+      totalRankBonusXp: number;
+      totalRankBonusCoins: number;
+    }
+  ) => {
     if (xpAdded <= 0) return;
     const beforeInfo = calculateLevelFromXp(previousXp);
     const updatedXp = previousXp + xpAdded;
     const afterInfo = calculateLevelFromXp(updatedXp);
 
-    if (afterInfo.level > beforeInfo.level) {
+    if (
+      afterInfo.level > beforeInfo.level ||
+      (rankUpResult && rankUpResult.unlockedMilestones.length > 0)
+    ) {
       setLevelUpEvent({
         previousLevel: beforeInfo.level,
         newLevel: afterInfo.level,
         xpGained: xpAdded,
+        previousRank: beforeInfo.rank,
         newRank: afterInfo.rank,
         totalLifetimeXp: updatedXp,
+        rankUpMilestones: rankUpResult?.unlockedMilestones,
+        rankUpBonusXp: rankUpResult?.totalRankBonusXp,
+        rankUpBonusCoins: rankUpResult?.totalRankBonusCoins,
       });
     }
   };
@@ -627,6 +724,37 @@ export default function App() {
     );
   };
 
+  // Handler: Claim an unlocked Rank-Up Reward manually (e.g., E Rank -> D Rank)
+  const handleClaimRankUpReward = (milestoneId: string) => {
+    const { nextState, claimedMilestone } = claimRankUpReward(
+      systemState,
+      milestoneId,
+      currentIstDate
+    );
+    if (!claimedMilestone) return;
+
+    checkAndTriggerLevelUp(
+      systemState.lifetimeXp,
+      claimedMilestone.bonusXp,
+      {
+        unlockedMilestones: [claimedMilestone],
+        totalRankBonusXp: claimedMilestone.bonusXp,
+        totalRankBonusCoins: claimedMilestone.bonusCoins,
+      }
+    );
+
+    setSystemState(nextState);
+    pushNotification(
+      `Rank-Up Reward Claimed: ${claimedMilestone.fromRank} → ${claimedMilestone.toRank}`,
+      `Unlocked title "${claimedMilestone.titleUnlocked}" and received +${claimedMilestone.bonusXp} Bonus XP & +${claimedMilestone.bonusCoins} Bonus Coins!`,
+      'rank_up',
+      {
+        xp: claimedMilestone.bonusXp,
+        coins: claimedMilestone.bonusCoins,
+      }
+    );
+  };
+
   // Handler: Complete a Productive Task (manual duration or live timer)
   const handleCompleteTask = (
     categoryId: string,
@@ -668,7 +796,23 @@ export default function App() {
       istDateKey: istKey,
     };
 
-    checkAndTriggerLevelUp(systemState.lifetimeXp, rewards.totalXp);
+    const rankEval = evaluateRankUpRewardsOnXpGain(
+      systemState.lifetimeXp,
+      systemState.lifetimeXp + rewards.totalXp,
+      systemState.quests,
+      istKey
+    );
+
+    const combinedXpAdded = rewards.totalXp + rankEval.totalRankBonusXp;
+    const combinedCoinsAdded = rewards.totalCoins + rankEval.totalRankBonusCoins;
+    const highestMilestone =
+      rankEval.unlockedMilestones[rankEval.unlockedMilestones.length - 1];
+
+    checkAndTriggerLevelUp(systemState.lifetimeXp, combinedXpAdded, {
+      unlockedMilestones: rankEval.unlockedMilestones,
+      totalRankBonusXp: rankEval.totalRankBonusXp,
+      totalRankBonusCoins: rankEval.totalRankBonusCoins,
+    });
 
     if (rewards.fiveHourBonusTriggered) {
       setDailyTargetEvent({
@@ -683,10 +827,17 @@ export default function App() {
 
     setSystemState((prev) => ({
       ...prev,
-      lifetimeXp: prev.lifetimeXp + rewards.totalXp,
-      lifetimeCoins: prev.lifetimeCoins + rewards.totalCoins,
+      hunterTitle: highestMilestone
+        ? highestMilestone.titleUnlocked
+        : prev.hunterTitle,
+      lifetimeXp: prev.lifetimeXp + combinedXpAdded,
+      lifetimeCoins: prev.lifetimeCoins + combinedCoinsAdded,
       lastActiveIstDate: istKey,
       sessions: [newSession, ...prev.sessions],
+      quests:
+        rankEval.newRankRewardQuests.length > 0
+          ? [...rankEval.newRankRewardQuests, ...prev.quests]
+          : prev.quests,
       dailyBonusTracker: {
         ...prev.dailyBonusTracker,
         [istKey]: {
@@ -714,6 +865,18 @@ export default function App() {
         dailyPoints: rewards.dailyPoints,
       }
     );
+
+    if (rankEval.unlockedMilestones.length > 0 && highestMilestone) {
+      pushNotification(
+        `RANK UP REWARD: ${highestMilestone.fromRank} → ${highestMilestone.toRank}`,
+        `Ascended to ${highestMilestone.toRank}! Awarded +${rankEval.totalRankBonusXp} Bonus XP, +${rankEval.totalRankBonusCoins} Bonus Coins & Title "${highestMilestone.titleUnlocked}".`,
+        'rank_up',
+        {
+          xp: rankEval.totalRankBonusXp,
+          coins: rankEval.totalRankBonusCoins,
+        }
+      );
+    }
   };
 
   // Handler: Instant Daily Goal Hours update directly from Dashboard
@@ -831,23 +994,48 @@ export default function App() {
     const now = new Date();
     const istKey = getIstDateKey(now);
 
-    checkAndTriggerLevelUp(systemState.lifetimeXp, target.xpReward);
+    const rankEval = evaluateRankUpRewardsOnXpGain(
+      systemState.lifetimeXp,
+      systemState.lifetimeXp + target.xpReward,
+      systemState.quests,
+      istKey
+    );
 
-    setSystemState((prev) => ({
-      ...prev,
-      lifetimeXp: prev.lifetimeXp + target.xpReward,
-      lifetimeCoins: prev.lifetimeCoins + target.coinReward,
-      quests: prev.quests.map((q) =>
+    const combinedXpAdded = target.xpReward + rankEval.totalRankBonusXp;
+    const combinedCoinsAdded = target.coinReward + rankEval.totalRankBonusCoins;
+    const highestMilestone =
+      rankEval.unlockedMilestones[rankEval.unlockedMilestones.length - 1];
+
+    checkAndTriggerLevelUp(systemState.lifetimeXp, combinedXpAdded, {
+      unlockedMilestones: rankEval.unlockedMilestones,
+      totalRankBonusXp: rankEval.totalRankBonusXp,
+      totalRankBonusCoins: rankEval.totalRankBonusCoins,
+    });
+
+    setSystemState((prev) => {
+      const updatedQuests = prev.quests.map((q) =>
         q.id === questId
           ? {
               ...q,
-              status: 'completed',
+              status: 'completed' as const,
               completedAt: now.toISOString(),
               completedIstDateKey: istKey,
             }
           : q
-      ),
-    }));
+      );
+      return {
+        ...prev,
+        hunterTitle: highestMilestone
+          ? highestMilestone.titleUnlocked
+          : prev.hunterTitle,
+        lifetimeXp: prev.lifetimeXp + combinedXpAdded,
+        lifetimeCoins: prev.lifetimeCoins + combinedCoinsAdded,
+        quests:
+          rankEval.newRankRewardQuests.length > 0
+            ? [...rankEval.newRankRewardQuests, ...updatedQuests]
+            : updatedQuests,
+      };
+    });
 
     pushNotification(
       'Quest Directive Cleared!',
@@ -855,6 +1043,18 @@ export default function App() {
       'quest',
       { xp: target.xpReward, coins: target.coinReward }
     );
+
+    if (rankEval.unlockedMilestones.length > 0 && highestMilestone) {
+      pushNotification(
+        `RANK UP REWARD: ${highestMilestone.fromRank} → ${highestMilestone.toRank}`,
+        `Ascended to ${highestMilestone.toRank}! Awarded +${rankEval.totalRankBonusXp} Bonus XP, +${rankEval.totalRankBonusCoins} Bonus Coins & Title "${highestMilestone.titleUnlocked}".`,
+        'rank_up',
+        {
+          xp: rankEval.totalRankBonusXp,
+          coins: rankEval.totalRankBonusCoins,
+        }
+      );
+    }
   };
 
   const handleUpdateQuest = (
@@ -921,7 +1121,7 @@ export default function App() {
     setSystemState((prev) => ({
       ...prev,
       // CRITICAL: Lifetime Level XP NEVER decreases when buying entertainment!
-      // Only 48-Hour Spendable XP decreases (tracked via tx in transactions).
+      // Only Spendable XP decreases (tracked via tx in transactions).
       lifetimeCoins:
         currency === 'coins'
           ? Math.max(0, prev.lifetimeCoins - reward.costCoins)
@@ -931,7 +1131,7 @@ export default function App() {
 
     if (currency === 'xp') {
       pushNotification(
-        'Entertainment Bought & Used with 48h XP',
+        'Entertainment Bought & Used with XP',
         `Used ${xpCost} Spendable XP for "${reward.title}". Marked as used today — your Hunter Level & Lifetime Level XP are never reduced!`,
         'reward',
         {}
@@ -1076,14 +1276,27 @@ export default function App() {
     );
   };
 
-  // Derived lifetime metrics
+  // Derived lifetime metrics & Rank-Up Rewards status
   const levelInfo = calculateLevelFromXp(systemState.lifetimeXp);
+  const rankUpStatuses = getRankUpMilestonesStatus(
+    systemState.lifetimeXp,
+    systemState.quests
+  );
+  const nextRankMilestone =
+    rankUpStatuses.find((r) => !r.isUnlocked) ||
+    rankUpStatuses[rankUpStatuses.length - 1];
+  const claimableRankMilestones = rankUpStatuses.filter((r) => r.canClaim);
+  const claimedRankRewardsCount = rankUpStatuses.filter((r) => r.isClaimed).length;
+
   const totalProductiveMinutes = systemState.sessions.reduce(
     (sum, s) => sum + s.durationMinutes,
     0
   );
-  const activeQuests = systemState.quests.filter((q) => q.status === 'active');
-  const completedQuestsCount = systemState.quests.filter(
+  const visibleQuests = systemState.quests.filter(
+    (q) => !q.id.startsWith('rank-reward-')
+  );
+  const activeQuests = visibleQuests.filter((q) => q.status === 'active');
+  const completedQuestsCount = visibleQuests.filter(
     (q) => q.status === 'completed'
   ).length;
 
@@ -1106,20 +1319,30 @@ export default function App() {
     }
   };
 
+  const rankEmblemCode =
+    levelInfo.rank === 'National Level Hunter'
+      ? 'NL'
+      : levelInfo.rank.split(' ')[0];
+
   return (
-    <div className="min-h-screen bg-[#050811] text-slate-100 flex flex-col overflow-x-hidden">
-      {/* Top Bar with Brand, Responsive Navigation & Cloud Sync / Portal Controls */}
-      <header className="sticky top-0 z-30 bg-[#050811]/95 backdrop-blur-md border-b border-sky-500/25 px-4 sm:px-6 py-3 flex items-center justify-between gap-3 sm:gap-4">
-        {/* Zone 1: Brand Wordmark */}
+    <div className="min-h-screen text-slate-100 flex flex-col overflow-x-hidden">
+      {/* Top Bar with Brand, Responsive Navigation, Notification Area & Cloud Sync / Portal Controls */}
+      <header className="sticky top-0 z-30 bg-[#050811]/92 backdrop-blur-xl border-b border-sky-500/25 px-3 sm:px-6 py-2.5 sm:py-3 flex items-center justify-between gap-2 sm:gap-4 shadow-lg shadow-slate-950/60">
+        {/* Zone 1: Brand Wordmark with System Emblem */}
         <a
           href="#dashboard"
           onClick={(e) => {
             e.preventDefault();
             setActiveTab('dashboard');
           }}
-          className="text-sm sm:text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0"
+          className="flex items-center gap-2 text-xs sm:text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0 group"
         >
-          SOLO LEVELING SYSTEM
+          <span className="w-6 h-6 sm:w-7 sm:h-7 rounded-lg bg-sky-500/15 border border-sky-400/45 flex items-center justify-center text-sky-300 font-mono-tabular text-[11px] sm:text-xs font-extrabold group-hover:border-sky-300 transition-colors">
+            SL
+          </span>
+          <span>
+            SOLO LEVELING<span className="hidden sm:inline"> SYSTEM</span>
+          </span>
         </a>
 
         {/* Zone 2: 7 Main Navigation Links (shown inline at xl 1280px+ to prevent header crowding on half-screen laptops) */}
@@ -1135,7 +1358,7 @@ export default function App() {
                 e.preventDefault();
                 setActiveTab(item.id);
               }}
-              className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
+              className={`py-1.5 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
                 activeTab === item.id
                   ? 'text-sky-300 border-sky-400 font-semibold'
                   : 'text-slate-400 border-transparent hover:text-white'
@@ -1146,15 +1369,37 @@ export default function App() {
           ))}
         </nav>
 
-        {/* Zone 3: Cloud Sync & Entertainment Portal Actions */}
-        <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+        {/* Zone 3: Notification Area, Cloud Sync & Entertainment Portal Actions */}
+        <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+          {/* Notification Area Button (Auto-Fading Toasts + Persistent Notification Center) */}
+          <button
+            type="button"
+            onClick={handleOpenNotificationArea}
+            data-testid="open-notification-area-btn"
+            title="Open System Notification Area (Auto-fading toasts are saved here)"
+            className="relative px-2 sm:px-3 py-1.5 sm:py-2 text-xs font-semibold text-sky-200 bg-slate-900/90 hover:bg-slate-800 border border-sky-500/40 rounded-xl transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer"
+          >
+            <Bell className="w-3.5 h-3.5 text-sky-400" />
+            <span className="hidden md:inline">Notifications</span>
+            <span
+              className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono-tabular font-bold ${
+                unreadNotifCount > 0
+                  ? 'bg-sky-400 text-slate-950'
+                  : 'bg-slate-800 text-slate-300'
+              }`}
+              data-testid="notification-area-count-badge"
+            >
+              {notificationHistory.length}
+            </span>
+          </button>
+
           {authUser ? (
             <button
               type="button"
               onClick={handleGoogleSignOut}
               data-testid="header-cloud-sync-btn"
               title={`Cloud synced as ${authUser.email || 'Google Account'} — click to sign out`}
-              className="px-2.5 sm:px-3 py-2 text-xs font-semibold text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/35 rounded-xl transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer"
+              className="px-2 sm:px-3 py-1.5 sm:py-2 text-xs font-semibold text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/35 rounded-xl transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer"
             >
               {cloudSyncStatus === 'syncing' ? (
                 <RefreshCw className="w-3.5 h-3.5 animate-spin" />
@@ -1171,7 +1416,7 @@ export default function App() {
               type="button"
               onClick={handleGoogleSignIn}
               data-testid="header-cloud-sync-btn"
-              className="px-2.5 sm:px-3.5 py-2 text-xs font-semibold text-sky-200 bg-slate-900 hover:bg-slate-800 border border-sky-500/40 rounded-xl transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer"
+              className="px-2 sm:px-3.5 py-1.5 sm:py-2 text-xs font-semibold text-sky-200 bg-slate-900/90 hover:bg-slate-800 border border-sky-500/40 rounded-xl transition-colors whitespace-nowrap shrink-0 flex items-center gap-1 cursor-pointer"
             >
               <LogIn className="w-3.5 h-3.5 text-sky-400" />
               <span className="hidden sm:inline">Cloud Sync Sign In</span>
@@ -1182,17 +1427,17 @@ export default function App() {
           <button
             type="button"
             onClick={() => setActiveTab('shop')}
-            className="px-3 sm:px-4 py-2 text-xs font-semibold text-slate-950 bg-sky-400 hover:bg-sky-300 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="px-2.5 sm:px-4 py-1.5 sm:py-2 text-xs font-bold text-slate-950 bg-sky-400 hover:bg-sky-300 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer shadow-sm shadow-sky-500/20"
           >
             <span className="hidden sm:inline">XP Entertainment Portal</span>
-            <span className="sm:hidden">XP Portal</span>
+            <span className="sm:hidden">Portal</span>
           </button>
         </div>
       </header>
 
       {/* Responsive Mobile / Tablet / Half-Screen Navigation Strip */}
       <nav
-        className="xl:hidden flex items-center gap-1.5 bg-[#080E1E] border-b border-sky-500/20 px-3 sm:px-6 py-2 overflow-x-auto"
+        className="xl:hidden flex items-center gap-1.5 bg-[#070D1C]/95 border-b border-sky-500/20 px-3 sm:px-6 py-2 overflow-x-auto"
         aria-label="Mobile navigation"
       >
         {NAV_ITEMS.map((item) => (
@@ -1200,10 +1445,10 @@ export default function App() {
             key={item.id}
             type="button"
             onClick={() => setActiveTab(item.id)}
-            className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
               activeTab === item.id
-                ? 'bg-sky-500 text-slate-950 font-semibold'
-                : 'text-slate-400 hover:text-white'
+                ? 'bg-sky-400 text-slate-950 font-bold'
+                : 'text-slate-400 hover:text-white hover:bg-slate-900'
             }`}
           >
             {item.label}
@@ -1219,71 +1464,90 @@ export default function App() {
           className="system-panel-active rounded-2xl p-4 sm:p-6 overflow-hidden"
         >
           <div className="space-y-5">
-            {/* Row 1: Hunter Identity + Level Bar + Cross-Device Cloud Sync Control */}
-            <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+            {/* Row 1: Hunter Identity + Rank Insignia + Level Bar + Cross-Device Cloud Sync Control */}
+            <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-5">
               {/* Left: Hunter Identity & Level / Rank */}
-              <div className="min-w-0 flex-1 space-y-2">
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-sky-300 font-medium">
-                  <span>PLAYER STATUS</span>
-                  <span aria-hidden="true">·</span>
-                  <span>{systemState.hunterTitle}</span>
-                  <span aria-hidden="true">·</span>
-                  <span className="font-mono-tabular text-slate-300">
-                    IST Date: {currentIstDate}
+              <div className="min-w-0 flex-1 flex items-start gap-3.5 sm:gap-4">
+                {/* Dynamic Hunter Rank Insignia Emblem */}
+                <div
+                  className="hidden sm:flex w-14 h-14 rounded-2xl bg-gradient-to-b from-sky-500/25 to-slate-950 border border-sky-400/50 flex-col items-center justify-center shrink-0 shadow-inner"
+                  aria-hidden="true"
+                >
+                  <span className="text-[10px] uppercase tracking-widest text-sky-300 font-semibold leading-none">
+                    RANK
                   </span>
-                  <span aria-hidden="true">·</span>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmTotalResetModal(true)}
-                    className="text-sky-300 hover:text-sky-200 underline inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    <RotateCcw className="w-3 h-3" />
-                    <span>Reset XP Only (Keep Coins)</span>
-                  </button>
+                  <span className="text-xl font-extrabold font-mono-tabular text-white leading-tight mt-0.5">
+                    {rankEmblemCode}
+                  </span>
                 </div>
 
-                <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
-                  <h1
-                    className="text-2xl sm:text-4xl font-bold text-white tracking-tight"
-                    data-testid="header-hunter-name"
-                  >
-                    {systemState.hunterName}
-                  </h1>
-                  <div className="flex items-center gap-2 text-sm sm:text-base text-sky-300 font-semibold whitespace-nowrap">
-                    <Shield className="w-4 h-4 text-sky-400 shrink-0" />
-                    <span data-testid="header-hunter-rank">{levelInfo.rank}</span>
+                <div className="min-w-0 flex-1 space-y-2">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-sky-300 font-medium">
+                    <span className="uppercase tracking-wider font-semibold">
+                      PLAYER STATUS
+                    </span>
                     <span aria-hidden="true">·</span>
-                    <span
-                      className="font-mono-tabular text-white font-bold"
-                      data-testid="header-hunter-level"
+                    <span className="text-amber-300 font-semibold">
+                      {systemState.hunterTitle}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono-tabular text-slate-300">
+                      IST Date: {currentIstDate}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmTotalResetModal(true)}
+                      className="text-sky-300 hover:text-sky-200 underline inline-flex items-center gap-1 cursor-pointer"
                     >
-                      Level {levelInfo.level}
-                    </span>
+                      <RotateCcw className="w-3 h-3" />
+                      <span>Reset XP Only (Keep Coins)</span>
+                    </button>
                   </div>
-                </div>
 
-                {/* Level XP Progress Bar */}
-                <div className="pt-1 max-w-xl w-full">
-                  <div className="flex items-center justify-between gap-2 text-xs text-slate-300 mb-1.5 font-mono-tabular">
-                    <span>
-                      Level {levelInfo.level} → Level {levelInfo.level + 1}
-                    </span>
-                    <span className="text-sky-300 whitespace-nowrap">
-                      {levelInfo.currentLevelXp} / {levelInfo.xpForNextLevel} XP ({levelInfo.progressPercent}%)
-                    </span>
+                  <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+                    <h1
+                      className="text-2xl sm:text-4xl font-bold text-white tracking-tight"
+                      data-testid="header-hunter-name"
+                    >
+                      {systemState.hunterName}
+                    </h1>
+                    <div className="flex items-center gap-2 text-sm sm:text-base text-sky-300 font-semibold whitespace-nowrap">
+                      <Shield className="w-4 h-4 text-sky-400 shrink-0" />
+                      <span data-testid="header-hunter-rank">{levelInfo.rank}</span>
+                      <span aria-hidden="true">·</span>
+                      <span
+                        className="font-mono-tabular text-white font-bold"
+                        data-testid="header-hunter-level"
+                      >
+                        Level {levelInfo.level}
+                      </span>
+                    </div>
                   </div>
-                  <div
-                    className="w-full h-2.5 rounded-full bg-slate-950 overflow-hidden border border-sky-500/35"
-                    role="progressbar"
-                    aria-valuenow={levelInfo.progressPercent}
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    aria-label="Character level XP progress"
-                  >
+
+                  {/* Level XP Progress Bar */}
+                  <div className="pt-1 max-w-xl w-full">
+                    <div className="flex items-center justify-between gap-2 text-xs text-slate-300 mb-1.5 font-mono-tabular">
+                      <span>
+                        Level {levelInfo.level} → Level {levelInfo.level + 1}
+                      </span>
+                      <span className="text-sky-300 font-semibold whitespace-nowrap">
+                        {levelInfo.currentLevelXp} / {levelInfo.xpForNextLevel} XP ({levelInfo.progressPercent}%)
+                      </span>
+                    </div>
                     <div
-                      className="h-full bg-gradient-to-r from-sky-500 via-sky-400 to-cyan-300 transition-all duration-300"
-                      style={{ width: `${levelInfo.progressPercent}%` }}
-                    />
+                      className="w-full h-3 rounded-full bg-slate-950 overflow-hidden border border-sky-500/40 p-0.5"
+                      role="progressbar"
+                      aria-valuenow={levelInfo.progressPercent}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-label="Character level XP progress"
+                    >
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-sky-500 via-sky-400 to-cyan-300 transition-all duration-300"
+                        style={{ width: `${levelInfo.progressPercent}%` }}
+                      />
+                    </div>
                   </div>
                 </div>
               </div>
@@ -1327,7 +1591,7 @@ export default function App() {
                       onClick={handlePushLocalToCloud}
                       data-testid="cloud-push-btn"
                       title="Save this device's current progress to the cloud"
-                      className="px-2.5 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer"
+                      className="px-2.5 py-1.5 rounded-lg bg-sky-400 hover:bg-sky-300 text-slate-950 text-xs font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer"
                     >
                       <Cloud className="w-3.5 h-3.5" />
                       <span>Save Device to Cloud</span>
@@ -1356,7 +1620,7 @@ export default function App() {
                     type="button"
                     onClick={handleGoogleSignIn}
                     data-testid="panel-google-signin-btn"
-                    className="px-3.5 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                    className="px-3.5 py-2 rounded-lg bg-sky-400 hover:bg-sky-300 text-slate-950 text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <LogIn className="w-3.5 h-3.5" />
                     <span>Sign In with Google</span>
@@ -1365,12 +1629,12 @@ export default function App() {
               </div>
             </div>
 
-            {/* Row 2: Full-Width Responsive 5-Card Wallet Grid (Never Overflows) */}
+            {/* Row 2: Full-Width Responsive 5-Card Wallet Bento Grid (Never Overflows) */}
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 w-full">
-              {/* 1. Spendable XP (48-Hour Cycle — Resets Every 48 Hours at 04:00 AM IST if Not Used) */}
-              <div className="min-w-0 p-3.5 sm:p-4 rounded-xl bg-slate-950/95 border border-sky-400/50">
+              {/* 1. Spendable XP (Never Auto-Resets) */}
+              <div className="hud-stat-card min-w-0 p-3.5 sm:p-4 rounded-xl border border-sky-400/45 border-t-2 border-t-sky-400">
                 <div className="flex items-center justify-between gap-1 text-[11px] sm:text-xs text-sky-300 font-semibold">
-                  <span>Spendable XP (48h)</span>
+                  <span>Spendable XP</span>
                   <Zap className="w-3.5 h-3.5 text-sky-400 shrink-0" />
                 </div>
                 <div
@@ -1380,15 +1644,15 @@ export default function App() {
                   {dailyXpWallet.availableTodayXp} XP
                 </div>
                 <div
-                  className="text-[11px] text-amber-300/90 font-mono-tabular mt-1 leading-snug"
-                  data-testid="xp-48h-reset-countdown"
+                  className="text-[11px] text-emerald-300 font-medium mt-1 leading-snug"
+                  data-testid="xp-never-resets-note"
                 >
-                  Resets 48h · {xpResetCountdown.formatted} left
+                  Never Auto-Resets · Portal Ready
                 </div>
               </div>
 
               {/* 2. Available Coins (NEVER Resets) */}
-              <div className="min-w-0 p-3.5 sm:p-4 rounded-xl bg-slate-950/95 border border-amber-500/45">
+              <div className="hud-stat-card min-w-0 p-3.5 sm:p-4 rounded-xl border border-amber-500/45 border-t-2 border-t-amber-400">
                 <div className="flex items-center justify-between gap-1 text-xs text-amber-300 font-semibold">
                   <span className="truncate">My Coins</span>
                   <Coins className="w-3.5 h-3.5 text-amber-400 shrink-0" />
@@ -1405,8 +1669,8 @@ export default function App() {
               </div>
 
               {/* 3. Permanent Lifetime Level XP (Never Reduced by Portal Purchases) */}
-              <div className="min-w-0 p-3.5 sm:p-4 rounded-xl bg-slate-950/90 border border-slate-800">
-                <div className="flex items-center justify-between gap-1 text-xs text-slate-300">
+              <div className="hud-stat-card min-w-0 p-3.5 sm:p-4 rounded-xl border border-slate-700/80 border-t-2 border-t-cyan-400">
+                <div className="flex items-center justify-between gap-1 text-xs text-slate-300 font-semibold">
                   <span className="truncate">Lifetime Level XP</span>
                   <Sparkles className="w-3.5 h-3.5 text-sky-400 shrink-0" />
                 </div>
@@ -1422,8 +1686,8 @@ export default function App() {
               </div>
 
               {/* 4. Daily Points */}
-              <div className="min-w-0 p-3.5 sm:p-4 rounded-xl bg-slate-950/90 border border-emerald-500/35">
-                <div className="flex items-center justify-between gap-1 text-xs text-slate-400">
+              <div className="hud-stat-card min-w-0 p-3.5 sm:p-4 rounded-xl border border-emerald-500/40 border-t-2 border-t-emerald-400">
+                <div className="flex items-center justify-between gap-1 text-xs text-emerald-200 font-semibold">
                   <span className="truncate">Daily Points</span>
                   <Flame className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                 </div>
@@ -1439,8 +1703,8 @@ export default function App() {
               </div>
 
               {/* 5. Total Time Invested */}
-              <div className="min-w-0 p-3.5 sm:p-4 rounded-xl bg-slate-950/90 border border-indigo-500/35 col-span-2 sm:col-span-1">
-                <div className="flex items-center justify-between gap-1 text-xs text-slate-400">
+              <div className="hud-stat-card min-w-0 p-3.5 sm:p-4 rounded-xl border border-indigo-500/40 border-t-2 border-t-indigo-400 col-span-2 sm:col-span-1">
+                <div className="flex items-center justify-between gap-1 text-xs text-indigo-200 font-semibold">
                   <span className="truncate">Time Invested</span>
                   <Clock className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
                 </div>
@@ -1489,13 +1753,307 @@ export default function App() {
         {/* VIEW 1: DASHBOARD */}
         {activeTab === 'dashboard' && (
           <div className="space-y-6 sm:space-y-7 min-w-0">
+            {/* RANK-UP REWARDS (E RANK -> D RANK -> NATIONAL LEVEL) & SYSTEM NOTIFICATION AREA */}
+            <section
+              aria-label="Hunter Rank-Up Rewards & Notification Area"
+              data-testid="dashboard-rank-up-and-notification-panel"
+              className="system-panel-gold rounded-2xl p-4 sm:p-6 overflow-hidden"
+            >
+              <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+                {/* Left 7 Columns: Rank-Up Rewards Ascension Roadmap (E Rank -> D Rank & beyond) */}
+                <div className="xl:col-span-7 flex flex-col justify-between gap-4">
+                  <div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-xs font-semibold text-amber-300">
+                        <Crown className="w-4 h-4 text-amber-400 shrink-0" />
+                        <span>HUNTER RANK-UP REWARDS ACTIVE</span>
+                        <span aria-hidden="true" className="text-slate-600">
+                          ·
+                        </span>
+                        <span className="font-mono-tabular text-sky-300">
+                          {claimedRankRewardsCount}/{rankUpStatuses.length} Rank Chests Claimed
+                        </span>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('character')}
+                        className="text-xs font-semibold text-sky-300 hover:text-sky-200 underline cursor-pointer"
+                      >
+                        View All 6 Rank Rewards →
+                      </button>
+                    </div>
+
+                    <h2 className="text-lg sm:text-xl font-bold text-white mt-1.5">
+                      Next Rank Ascension:{' '}
+                      <span className="text-amber-300">
+                        {nextRankMilestone.fromRank} → {nextRankMilestone.toRank}
+                      </span>{' '}
+                      <span className="text-xs sm:text-sm font-mono-tabular text-slate-300 font-normal">
+                        (Unlocks at Level {nextRankMilestone.minLevel})
+                      </span>
+                    </h2>
+                    <p className="text-xs text-slate-300 mt-1 leading-relaxed">
+                      When your Hunter Rank advances (starting with{' '}
+                      <strong className="text-amber-300">E Rank → D Rank at Level 6</strong>), you automatically unlock a Rank-Up Reward chest granting{' '}
+                      <strong className="text-sky-300">
+                        +{nextRankMilestone.bonusXp} Bonus XP
+                      </strong>
+                      ,{' '}
+                      <strong className="text-amber-300">
+                        +{nextRankMilestone.bonusCoins} Bonus Coins
+                      </strong>
+                      , and the title{' '}
+                      <strong className="text-emerald-300">
+                        &ldquo;{nextRankMilestone.titleUnlocked}&rdquo;
+                      </strong>
+                      .
+                    </p>
+
+                    {/* Next Rank-Up Progress Bar */}
+                    <div className="mt-3.5 p-3.5 rounded-xl bg-slate-950/90 border border-amber-500/35">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono-tabular mb-1.5">
+                        <span className="text-slate-200 font-semibold">
+                          Progress to {nextRankMilestone.toRank} (Lv.{' '}
+                          {nextRankMilestone.minLevel})
+                        </span>
+                        <span className="text-amber-300 font-bold">
+                          {systemState.lifetimeXp.toLocaleString()} /{' '}
+                          {nextRankMilestone.minCumulativeXp.toLocaleString()} XP (
+                          {nextRankMilestone.progressPercent}%)
+                        </span>
+                      </div>
+                      <div className="w-full h-2.5 rounded-full bg-slate-900 overflow-hidden border border-amber-500/30">
+                        <div
+                          className="h-full bg-gradient-to-r from-amber-500 via-amber-400 to-yellow-300 transition-all duration-300"
+                          style={{ width: `${nextRankMilestone.progressPercent}%` }}
+                        />
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 mt-2 text-[11px] text-slate-400">
+                        <span>
+                          {nextRankMilestone.xpRemaining > 0
+                            ? `${nextRankMilestone.xpRemaining.toLocaleString()} XP remaining (Level ${levelInfo.level} → Level ${nextRankMilestone.minLevel} for ${nextRankMilestone.toRank})`
+                            : `${nextRankMilestone.toRank} Milestone Unlocked!`}
+                        </span>
+                        <span className="font-mono-tabular text-emerald-300 font-semibold">
+                          Reward: +{nextRankMilestone.bonusXp} XP &amp; +
+                          {nextRankMilestone.bonusCoins} Coins
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Compact 3-Tier Rank-Up Preview Cards (E->D, D->C, C->B) */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    {rankUpStatuses.slice(0, 3).map((item) => {
+                      const { isClaimed, canClaim } = item;
+                      return (
+                        <div
+                          key={item.id}
+                          data-testid={`dashboard-rank-reward-${item.id}`}
+                          className={`p-3 rounded-xl border flex flex-col justify-between gap-2 ${
+                            isClaimed
+                              ? 'bg-emerald-950/25 border-emerald-500/45'
+                              : canClaim
+                                ? 'bg-amber-500/15 border-amber-400'
+                                : 'bg-slate-950/90 border-slate-800'
+                          }`}
+                        >
+                          <div>
+                            <div className="flex items-center justify-between gap-1 text-[11px] font-bold">
+                              <span className="text-white">
+                                {item.fromRank} → {item.toRank}
+                              </span>
+                              <span className="font-mono-tabular text-sky-300">
+                                Lv. {item.minLevel}
+                              </span>
+                            </div>
+                            <div className="text-xs font-mono-tabular font-bold text-amber-300 mt-1">
+                              +{item.bonusXp} XP · +{item.bonusCoins} Coins
+                            </div>
+                          </div>
+
+                          {isClaimed ? (
+                            <div className="text-[11px] font-semibold text-emerald-300 flex items-center gap-1">
+                              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                              <span>Claimed</span>
+                            </div>
+                          ) : canClaim ? (
+                            <button
+                              type="button"
+                              onClick={() => handleClaimRankUpReward(item.id)}
+                              className="w-full py-1 px-2 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-[11px] cursor-pointer"
+                            >
+                              Claim Reward Now
+                            </button>
+                          ) : (
+                            <div className="text-[11px] text-slate-400 flex items-center gap-1 font-mono-tabular">
+                              <Lock className="w-3 h-3 text-slate-500 shrink-0" />
+                              <span>Need Lv. {item.minLevel}</span>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Right 5 Columns: Dedicated System Notification Area (Auto-Fade Toasts + Persistent Log) */}
+                <div
+                  className="xl:col-span-5 p-4 rounded-xl bg-slate-950/95 border border-sky-500/35 flex flex-col justify-between gap-3"
+                  data-testid="dashboard-notification-area"
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-800/80">
+                      <div className="flex items-center gap-2.5">
+                        <div className="p-2 rounded-lg bg-sky-500/15 border border-sky-400/40 text-sky-300">
+                          <Bell className="w-4 h-4" />
+                        </div>
+                        <div>
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                            <h3 className="text-sm font-bold text-white">
+                              System Notification Area
+                            </h3>
+                            <span aria-hidden="true" className="text-slate-600">
+                              ·
+                            </span>
+                            <span className="text-emerald-300 text-[11px] font-semibold">
+                              Auto-Fades in 4s
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-400">
+                            Pop-up alerts fade automatically — view or clear recent logs anytime
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {notificationHistory.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={handleClearAllNotifications}
+                            title="Clear all notifications"
+                            className="p-1.5 rounded-lg bg-slate-900 hover:bg-rose-500/20 border border-slate-800 hover:border-rose-500/40 text-slate-400 hover:text-rose-300 transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={handleOpenNotificationArea}
+                          data-testid="dashboard-open-notification-drawer-btn"
+                          className="px-2.5 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-400 hover:text-slate-950 border border-sky-400/40 text-sky-300 text-xs font-semibold transition-colors cursor-pointer"
+                        >
+                          Open All ({notificationHistory.length})
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Recent 2 Notifications Preview Inside Dashboard Notification Area */}
+                    {notificationHistory.length === 0 ? (
+                      <div className="py-6 text-center text-xs text-slate-400">
+                        No notifications in your log right now. Complete a task or quest to see live auto-fading updates!
+                      </div>
+                    ) : (
+                      <div className="space-y-2 mt-3">
+                        {notificationHistory.slice(0, 2).map((item) => (
+                          <div
+                            key={item.id}
+                            className="p-2.5 rounded-xl bg-slate-900/90 border border-slate-800/90 flex items-start justify-between gap-2"
+                          >
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-xs font-bold text-white truncate">
+                                  {item.title}
+                                </span>
+                                {item.createdAt && (
+                                  <span className="text-[10px] font-mono-tabular text-slate-400 shrink-0">
+                                    · {item.createdAt}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-[11px] text-slate-300 line-clamp-2 mt-0.5">
+                                {item.message}
+                              </p>
+                              {(item.xpDelta !== undefined ||
+                                item.coinsDelta !== undefined) && (
+                                <div className="flex flex-wrap items-center gap-2 mt-1 text-[10px] font-mono-tabular font-semibold">
+                                  {item.xpDelta !== undefined && item.xpDelta !== 0 && (
+                                    <span
+                                      className={
+                                        item.xpDelta > 0
+                                          ? 'text-sky-300'
+                                          : 'text-rose-400'
+                                      }
+                                    >
+                                      {item.xpDelta > 0
+                                        ? `+${item.xpDelta}`
+                                        : item.xpDelta}{' '}
+                                      XP
+                                    </span>
+                                  )}
+                                  {item.coinsDelta !== undefined &&
+                                    item.coinsDelta !== 0 && (
+                                      <span
+                                        className={
+                                          item.coinsDelta > 0
+                                            ? 'text-amber-300'
+                                            : 'text-rose-400'
+                                        }
+                                      >
+                                        {item.coinsDelta > 0
+                                          ? `+${item.coinsDelta}`
+                                          : item.coinsDelta}{' '}
+                                        Coins
+                                      </span>
+                                    )}
+                                </div>
+                              )}
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteHistoryNotification(item.id)}
+                              aria-label="Remove notification from log"
+                              className="text-slate-500 hover:text-slate-300 p-1 shrink-0 cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {claimableRankMilestones.length > 0 && (
+                    <div className="pt-2 border-t border-slate-800/80 flex items-center justify-between gap-2">
+                      <span className="text-xs text-amber-300 font-semibold">
+                        {claimableRankMilestones.length} Rank-Up Reward ready to claim!
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleClaimRankUpReward(
+                            claimableRankMilestones[0].id
+                          )
+                        }
+                        className="px-3 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs cursor-pointer"
+                      >
+                        Claim Now
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </section>
+
             {/* DAILY PENALTY SURVIVAL DIRECTIVE: Workout + 2-Hour Study/Business Goal (-50% XP & -50% Coins Penalty) */}
             <section
               aria-label="Daily Penalty Survival Directive"
-              className={`rounded-2xl p-4 sm:p-6 border overflow-hidden ${
+              className={`rounded-2xl p-4 sm:p-6 overflow-hidden ${
                 todayPenaltyStatus.isPenaltyAvoided
-                  ? 'system-panel border-emerald-500/45'
-                  : 'system-panel-active border-rose-500/60'
+                  ? 'system-panel-emerald'
+                  : 'system-panel-danger'
               }`}
             >
               <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-5 border-b border-slate-800/80">
@@ -1524,7 +2082,7 @@ export default function App() {
                       Daily Penalty Rule: Must Complete Workout + 2 Hours of Study or Business
                     </span>
                   </h2>
-                  <p className="text-xs text-slate-300 mt-1">
+                  <p className="text-xs text-slate-300 mt-1 leading-relaxed">
                     Before <strong className="text-white">4:00 AM IST</strong> every day, you must complete both <strong className="text-emerald-300">1 Workout session</strong> and at least <strong className="text-sky-300">2 Hours (120 mins) of Study or Business</strong>. Missing either goal triggers the Penalty Zone and deducts <strong className="text-rose-300">50% of your XP and 50% of your Coins</strong>.
                   </p>
                 </div>
@@ -1682,7 +2240,7 @@ export default function App() {
                       onClick={() =>
                         handleCompleteTask('study', 'Exam preparation', 60, 'manual')
                       }
-                      className="flex-1 py-2 px-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs cursor-pointer"
+                      className="flex-1 py-2 px-2.5 rounded-xl bg-sky-400 hover:bg-sky-300 text-slate-950 font-semibold text-xs cursor-pointer"
                     >
                       +1h Study
                     </button>
@@ -1828,17 +2386,17 @@ export default function App() {
                   <div className="flex flex-wrap items-center gap-2 text-xs text-sky-400 font-medium">
                     <span>XP Entertainment Portal</span>
                     <span aria-hidden="true">·</span>
-                    <span>Use 48-Hour Spendable XP or Coins for Entertainment</span>
+                    <span>Use Spendable XP or Coins for Entertainment</span>
                     <span aria-hidden="true">·</span>
-                    <span className="text-amber-300">
-                      XP Resets Every 48 Hours ({xpResetCountdown.formatted} left · 04:00 AM IST)
+                    <span className="text-emerald-300">
+                      Spendable XP Never Auto-Refreshes
                     </span>
                   </div>
                   <h2 className="text-xl font-bold text-white mt-1">
-                    My Balance: <span className="text-sky-300 font-mono-tabular">{dailyXpWallet.availableTodayXp} Spendable XP (48h)</span> &amp; <span className="text-amber-300 font-mono-tabular">{systemState.lifetimeCoins} Coins</span>
+                    My Balance: <span className="text-sky-300 font-mono-tabular">{dailyXpWallet.availableTodayXp} Spendable XP</span> &amp; <span className="text-amber-300 font-mono-tabular">{systemState.lifetimeCoins} Coins</span>
                   </h2>
                   <p className="text-xs text-slate-400 mt-1">
-                    Earn XP and Coins by completing Study, Business, CapCut, Language, Father&apos;s Business, or Workout tasks below. Unused Spendable XP carries over for 48 hours (Yesterday + Today) with zero automatic penalty deductions!
+                    Earn XP and Coins by completing Study, Business, CapCut, Language, Father&apos;s Business, or Workout tasks below. Unused Spendable XP stays in your balance until you spend it!
                   </p>
                 </div>
 
@@ -2227,7 +2785,7 @@ export default function App() {
         {/* VIEW 3: QUEST BOARD */}
         {activeTab === 'quests' && (
           <QuestBoardPanel
-            quests={systemState.quests}
+            quests={visibleQuests}
             categories={systemState.categories}
             onAddQuest={handleAddQuest}
             onAcceptQuest={handleAcceptQuest}
@@ -2261,6 +2819,7 @@ export default function App() {
             categories={systemState.categories}
             sessions={systemState.sessions}
             quests={systemState.quests}
+            onClaimRankUpReward={handleClaimRankUpReward}
           />
         )}
 
@@ -2269,7 +2828,7 @@ export default function App() {
           <StatisticsPanel
             categories={systemState.categories}
             sessions={systemState.sessions}
-            quests={systemState.quests}
+            quests={visibleQuests}
             transactions={systemState.transactions}
             lifetimeXp={systemState.lifetimeXp}
             lifetimeCoins={systemState.lifetimeCoins}
@@ -2414,7 +2973,7 @@ export default function App() {
       <footer className="border-t border-slate-900 bg-[#04070F] px-6 py-5 mt-12">
         <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-400">
           <div>
-            Solo Leveling Real-Life Progression System · Player: {systemState.hunterName} · Spendable XP Resets Every 48 Hours (04:00 AM IST)
+            Solo Leveling Real-Life Progression System · Player: {systemState.hunterName} · Spendable XP &amp; Coins Never Auto-Reset
           </div>
           <div>
             Mandatory Daily Goal: 1 Workout + 2 Hours Study/Business (Failure = -50% XP &amp; -50% Coins)
@@ -2422,9 +2981,14 @@ export default function App() {
         </div>
       </footer>
 
-      {/* System Notifications, Daily 5-Hour Target Bonus Modal, 50% Penalty Modal & Level-Up Modal */}
+      {/* System Notifications, Notification Area Drawer, Daily Target Bonus Modal, 50% Penalty Modal & Level-Up / Rank-Up Modal */}
       <SystemOverlays
         notifications={notifications}
+        notificationHistory={notificationHistory}
+        isNotificationCenterOpen={isNotificationCenterOpen}
+        onCloseNotificationCenter={() => setIsNotificationCenterOpen(false)}
+        onClearAllNotifications={handleClearAllNotifications}
+        onDeleteHistoryNotification={handleDeleteHistoryNotification}
         onDismissNotification={dismissNotification}
         levelUpEvent={levelUpEvent}
         onDismissLevelUp={() => setLevelUpEvent(null)}

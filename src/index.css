@@ -10,18 +10,32 @@
 
   body {
     font-family: var(--font-sans);
-    background-color: #060A14;
+    background-color: #050811;
+    background-image:
+      radial-gradient(ellipse 80% 50% at 50% -15%, rgba(14, 165, 233, 0.14), transparent),
+      radial-gradient(ellipse 60% 40% at 85% 20%, rgba(245, 158, 11, 0.06), transparent),
+      linear-gradient(to right, rgba(30, 41, 59, 0.16) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(30, 41, 59, 0.16) 1px, transparent 1px);
+    background-size: 100% 100%, 100% 100%, 40px 40px, 40px 40px;
+    background-attachment: fixed;
     color: #F1F5F9;
     overflow-x: hidden;
+    -webkit-font-smoothing: antialiased;
   }
 
   h1, h2, h3, h4, .font-display {
     font-family: var(--font-display);
+    letter-spacing: -0.02em;
   }
 
   .font-mono-tabular {
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
+  }
+
+  :focus-visible {
+    outline: 2px solid #38BDF8;
+    outline-offset: 2px;
   }
 }
 
@@ -35,24 +49,81 @@
 }
 
 .system-panel {
-  background: linear-gradient(180deg, rgba(13, 22, 42, 0.92) 0%, rgba(8, 13, 26, 0.96) 100%);
+  background: linear-gradient(180deg, rgba(13, 23, 44, 0.92) 0%, rgba(7, 12, 25, 0.96) 100%);
   border: 1px solid rgba(56, 189, 248, 0.22);
-  box-shadow: 0 0 24px -6px rgba(14, 165, 233, 0.16), inset 0 1px 0 0 rgba(56, 189, 248, 0.14);
+  box-shadow:
+    0 12px 32px -8px rgba(2, 6, 23, 0.65),
+    0 0 24px -6px rgba(14, 165, 233, 0.14),
+    inset 0 1px 0 0 rgba(56, 189, 248, 0.18);
+  backdrop-filter: blur(12px);
 }
 
 .system-panel-interactive {
-  background: linear-gradient(180deg, rgba(13, 22, 42, 0.92) 0%, rgba(8, 13, 26, 0.96) 100%);
+  background: linear-gradient(180deg, rgba(13, 23, 44, 0.92) 0%, rgba(7, 12, 25, 0.96) 100%);
   border: 1px solid rgba(56, 189, 248, 0.22);
-  box-shadow: 0 0 24px -6px rgba(14, 165, 233, 0.16), inset 0 1px 0 0 rgba(56, 189, 248, 0.14);
-  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), border-color 150ms cubic-bezier(0.16, 1, 0.3, 1);
+  box-shadow:
+    0 12px 32px -8px rgba(2, 6, 23, 0.65),
+    0 0 24px -6px rgba(14, 165, 233, 0.14),
+    inset 0 1px 0 0 rgba(56, 189, 248, 0.18);
+  transition:
+    transform 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 150ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .system-panel-interactive:hover {
-  border-color: rgba(56, 189, 248, 0.45);
+  border-color: rgba(56, 189, 248, 0.48);
+  box-shadow:
+    0 14px 36px -8px rgba(2, 6, 23, 0.75),
+    0 0 28px -4px rgba(14, 165, 233, 0.24),
+    inset 0 1px 0 0 rgba(56, 189, 248, 0.28);
 }
 
 .system-panel-active {
-  background: linear-gradient(180deg, rgba(15, 28, 56, 0.95) 0%, rgba(9, 16, 34, 0.98) 100%);
-  border: 1px solid rgba(56, 189, 248, 0.55);
-  box-shadow: 0 0 28px -4px rgba(14, 165, 233, 0.28), inset 0 1px 0 0 rgba(56, 189, 248, 0.25);
+  background: linear-gradient(180deg, rgba(15, 29, 58, 0.95) 0%, rgba(8, 15, 32, 0.98) 100%);
+  border: 1px solid rgba(56, 189, 248, 0.52);
+  box-shadow:
+    0 16px 40px -10px rgba(2, 6, 23, 0.75),
+    0 0 32px -4px rgba(14, 165, 233, 0.26),
+    inset 0 1px 0 0 rgba(125, 211, 252, 0.28);
+  backdrop-filter: blur(14px);
 }
+
+.system-panel-gold {
+  background: linear-gradient(180deg, rgba(28, 22, 14, 0.94) 0%, rgba(10, 14, 27, 0.97) 100%);
+  border: 1px solid rgba(251, 191, 36, 0.42);
+  box-shadow:
+    0 14px 36px -10px rgba(2, 6, 23, 0.72),
+    0 0 28px -6px rgba(245, 158, 11, 0.22),
+    inset 0 1px 0 0 rgba(252, 211, 77, 0.22);
+}
+
+.system-panel-danger {
+  background: linear-gradient(180deg, rgba(36, 14, 24, 0.94) 0%, rgba(11, 13, 26, 0.98) 100%);
+  border: 1px solid rgba(244, 63, 94, 0.5);
+  box-shadow:
+    0 14px 36px -10px rgba(2, 6, 23, 0.72),
+    0 0 28px -6px rgba(244, 63, 94, 0.24),
+    inset 0 1px 0 0 rgba(251, 113, 133, 0.22);
+}
+
+.system-panel-emerald {
+  background: linear-gradient(180deg, rgba(10, 32, 28, 0.94) 0%, rgba(8, 15, 28, 0.97) 100%);
+  border: 1px solid rgba(16, 185, 129, 0.45);
+  box-shadow:
+    0 14px 36px -10px rgba(2, 6, 23, 0.72),
+    0 0 28px -6px rgba(16, 185, 129, 0.22),
+    inset 0 1px 0 0 rgba(52, 211, 153, 0.22);
+}
+
+.hud-stat-card {
+  background: linear-gradient(180deg, rgba(9, 15, 31, 0.96) 0%, rgba(5, 9, 20, 0.98) 100%);
+  transition:
+    transform 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.hud-stat-card:hover {
+  transform: translateY(-1px);
+}
+

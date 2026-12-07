@@ -518,6 +518,274 @@ export function calculateLevelFromXp(lifetimeXp: number): LevelProgressInfo {
   };
 }
 
+/**
+ * Total cumulative Lifetime XP required to reach `targetLevel` from Level 1.
+ */
+export function getCumulativeXpForLevel(targetLevel: number): number {
+  const safeTarget = Math.max(1, Math.floor(targetLevel));
+  let total = 0;
+  for (let lvl = 1; lvl < safeTarget; lvl += 1) {
+    total += getXpRequiredForNextLevel(lvl);
+  }
+  return total;
+}
+
+export interface RankUpMilestone {
+  id: string;
+  fromRank: HunterRank;
+  toRank: HunterRank;
+  minLevel: number;
+  minCumulativeXp: number;
+  bonusXp: number;
+  bonusCoins: number;
+  titleUnlocked: string;
+  perkDescription: string;
+  badgeTheme: string;
+}
+
+export const RANK_UP_MILESTONES: RankUpMilestone[] = [
+  {
+    id: 'rank-reward-d',
+    fromRank: 'E Rank',
+    toRank: 'D Rank',
+    minLevel: 6,
+    minCumulativeXp: getCumulativeXpForLevel(6),
+    bonusXp: 150,
+    bonusCoins: 100,
+    titleUnlocked: 'D-Rank Dungeon Striker',
+    perkDescription: 'Awakened D-Rank Cache · +150 XP & +100 Coins',
+    badgeTheme: 'from-sky-500/25 to-cyan-500/15 border-sky-400/50 text-sky-300',
+  },
+  {
+    id: 'rank-reward-c',
+    fromRank: 'D Rank',
+    toRank: 'C Rank',
+    minLevel: 11,
+    minCumulativeXp: getCumulativeXpForLevel(11),
+    bonusXp: 300,
+    bonusCoins: 200,
+    titleUnlocked: 'C-Rank Strike Captain',
+    perkDescription: 'Strike Squad Treasury · +300 XP & +200 Coins',
+    badgeTheme: 'from-emerald-500/25 to-teal-500/15 border-emerald-400/50 text-emerald-300',
+  },
+  {
+    id: 'rank-reward-b',
+    fromRank: 'C Rank',
+    toRank: 'B Rank',
+    minLevel: 21,
+    minCumulativeXp: getCumulativeXpForLevel(21),
+    bonusXp: 500,
+    bonusCoins: 350,
+    titleUnlocked: 'B-Rank Gate Commander',
+    perkDescription: 'Red Gate Vanguard Cache · +500 XP & +350 Coins',
+    badgeTheme: 'from-indigo-500/25 to-blue-500/15 border-indigo-400/50 text-indigo-300',
+  },
+  {
+    id: 'rank-reward-a',
+    fromRank: 'B Rank',
+    toRank: 'A Rank',
+    minLevel: 31,
+    minCumulativeXp: getCumulativeXpForLevel(31),
+    bonusXp: 800,
+    bonusCoins: 550,
+    titleUnlocked: 'A-Rank Guild Master',
+    perkDescription: 'Guild Master Vault · +800 XP & +550 Coins',
+    badgeTheme: 'from-violet-500/25 to-purple-500/15 border-violet-400/50 text-violet-300',
+  },
+  {
+    id: 'rank-reward-s',
+    fromRank: 'A Rank',
+    toRank: 'S Rank',
+    minLevel: 41,
+    minCumulativeXp: getCumulativeXpForLevel(41),
+    bonusXp: 1200,
+    bonusCoins: 850,
+    titleUnlocked: 'S-Rank Shadow Monarch',
+    perkDescription: 'Shadow Monarch Treasury · +1,200 XP & +850 Coins',
+    badgeTheme: 'from-amber-500/25 to-orange-500/15 border-amber-400/50 text-amber-300',
+  },
+  {
+    id: 'rank-reward-national',
+    fromRank: 'S Rank',
+    toRank: 'National Level Hunter',
+    minLevel: 56,
+    minCumulativeXp: getCumulativeXpForLevel(56),
+    bonusXp: 2000,
+    bonusCoins: 1500,
+    titleUnlocked: 'National Level Sovereign',
+    perkDescription: 'Supreme Authority Cache · +2,000 XP & +1,500 Coins',
+    badgeTheme: 'from-rose-500/25 to-amber-500/15 border-rose-400/50 text-rose-300',
+  },
+];
+
+export interface RankUpMilestoneStatus extends RankUpMilestone {
+  isUnlocked: boolean;
+  isClaimed: boolean;
+  canClaim: boolean;
+  progressPercent: number;
+  xpRemaining: number;
+  levelsRemaining: number;
+}
+
+export function getRankUpMilestonesStatus(
+  lifetimeXp: number,
+  quests: Quest[] = []
+): RankUpMilestoneStatus[] {
+  const levelInfo = calculateLevelFromXp(lifetimeXp);
+  const claimedIds = new Set(
+    quests
+      .filter((q) => q.status === 'completed' && q.id.startsWith('rank-reward-'))
+      .map((q) => q.id)
+  );
+
+  return RANK_UP_MILESTONES.map((m) => {
+    const isUnlocked = levelInfo.level >= m.minLevel;
+    const isClaimed = claimedIds.has(m.id);
+    const progressPercent =
+      m.minCumulativeXp > 0
+        ? Math.min(100, Math.round((lifetimeXp / m.minCumulativeXp) * 100))
+        : 100;
+    const xpRemaining = Math.max(0, m.minCumulativeXp - lifetimeXp);
+    const levelsRemaining = Math.max(0, m.minLevel - levelInfo.level);
+
+    return {
+      ...m,
+      isUnlocked,
+      isClaimed,
+      canClaim: isUnlocked && !isClaimed,
+      progressPercent,
+      xpRemaining,
+      levelsRemaining,
+    };
+  });
+}
+
+/**
+ * Automatically checks if crossing from `previousXp` to `newBaseXp` unlocks any new Rank-Up Milestones
+ * (e.g. E Rank -> D Rank at Level 6) and returns the granted Rank-Up Rewards + completed Quest records.
+ */
+export function evaluateRankUpRewardsOnXpGain(
+  previousXp: number,
+  newBaseXp: number,
+  existingQuests: Quest[],
+  istDateKey: string = getIstDateKey()
+): {
+  unlockedMilestones: RankUpMilestone[];
+  totalRankBonusXp: number;
+  totalRankBonusCoins: number;
+  newRankRewardQuests: Quest[];
+} {
+  const claimedIds = new Set(
+    existingQuests
+      .filter((q) => q.status === 'completed' && q.id.startsWith('rank-reward-'))
+      .map((q) => q.id)
+  );
+
+  const afterLevel = calculateLevelFromXp(newBaseXp).level;
+  const beforeLevel = calculateLevelFromXp(previousXp).level;
+
+  const unlockedMilestones: RankUpMilestone[] = [];
+  for (const milestone of RANK_UP_MILESTONES) {
+    if (
+      afterLevel >= milestone.minLevel &&
+      (beforeLevel < milestone.minLevel || !claimedIds.has(milestone.id)) &&
+      !claimedIds.has(milestone.id)
+    ) {
+      unlockedMilestones.push(milestone);
+      claimedIds.add(milestone.id);
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  const newRankRewardQuests: Quest[] = unlockedMilestones.map((m) => ({
+    id: m.id,
+    title: `Rank-Up Reward: ${m.fromRank} → ${m.toRank}`,
+    category: 'study',
+    targetMinutes: 0,
+    difficulty: 'Extreme',
+    status: 'completed',
+    xpReward: m.bonusXp,
+    coinReward: m.bonusCoins,
+    isCustom: false,
+    createdAt: nowIso,
+    completedAt: nowIso,
+    completedIstDateKey: istDateKey,
+  }));
+
+  const totalRankBonusXp = unlockedMilestones.reduce(
+    (sum, m) => sum + m.bonusXp,
+    0
+  );
+  const totalRankBonusCoins = unlockedMilestones.reduce(
+    (sum, m) => sum + m.bonusCoins,
+    0
+  );
+
+  return {
+    unlockedMilestones,
+    totalRankBonusXp,
+    totalRankBonusCoins,
+    newRankRewardQuests,
+  };
+}
+
+/**
+ * Manually claims an unlocked Rank-Up Milestone reward if the Hunter has reached `minLevel`.
+ */
+export function claimRankUpReward(
+  currentState: SystemState,
+  milestoneId: string,
+  istDateKey: string = getIstDateKey()
+): {
+  nextState: SystemState;
+  claimedMilestone: RankUpMilestone | null;
+} {
+  const milestone = RANK_UP_MILESTONES.find((m) => m.id === milestoneId);
+  if (!milestone) {
+    return { nextState: currentState, claimedMilestone: null };
+  }
+
+  const currentLevel = calculateLevelFromXp(currentState.lifetimeXp).level;
+  const alreadyClaimed = currentState.quests.some(
+    (q) => q.id === milestone.id && q.status === 'completed'
+  );
+  if (currentLevel < milestone.minLevel || alreadyClaimed) {
+    return { nextState: currentState, claimedMilestone: null };
+  }
+
+  const nowIso = new Date().toISOString();
+  const rewardQuest: Quest = {
+    id: milestone.id,
+    title: `Rank-Up Reward: ${milestone.fromRank} → ${milestone.toRank}`,
+    category: 'study',
+    targetMinutes: 0,
+    difficulty: 'Extreme',
+    status: 'completed',
+    xpReward: milestone.bonusXp,
+    coinReward: milestone.bonusCoins,
+    isCustom: false,
+    createdAt: nowIso,
+    completedAt: nowIso,
+    completedIstDateKey: istDateKey,
+  };
+
+  const nextState: SystemState = {
+    ...currentState,
+    hunterTitle: milestone.titleUnlocked,
+    lifetimeXp: currentState.lifetimeXp + milestone.bonusXp,
+    lifetimeCoins: currentState.lifetimeCoins + milestone.bonusCoins,
+    quests: [
+      rewardQuest,
+      ...currentState.quests.filter((q) => q.id !== milestone.id),
+    ],
+  };
+
+  return {
+    nextState,
+    claimedMilestone: milestone,
+  };
+}
+
 export interface RewardAllowanceStatus {
   rewardId: string;
   usedToday: number;
@@ -628,19 +896,18 @@ export function getXp48HourCountdown(now: Date = new Date()): {
 }
 
 /**
- * Computes Spendable XP Wallet for the active 48-hour cycle (resets to 0 every 48 hours at 04:00 AM IST if unused).
- * - Earned XP: sum of XP from tasks & quests completed within the active 48-hour window (Day 1 + Day 2).
- * - Spent XP: sum of XP spent in Entertainment Portal during the active 48-hour window + any manual reset/penalty forfeit.
- * - Available Spendable XP: Math.max(0, earnedTodayXp - spentTotalXp).
- * Once the 48-hour window rolls over at 04:00 AM IST, any unused XP from the previous 48-hour cycle resets to 0!
+ * Computes Spendable XP Wallet (never auto-refreshes or expires after 48 hours).
+ * - Earned XP: sum of all XP from tasks & quests completed across all days.
+ * - Spent XP: sum of all XP spent in the Entertainment Portal + any explicit manual/penalty forfeit.
+ * - Available Spendable XP: Math.max(0, earnedAllTimeXp - (txXpSpentAllTime + manualForfeitAllTime)).
  */
 export interface DailyXpWalletInfo {
   istDateKey: string;
   cycleWindow: Xp48HourCycleWindow;
-  earnedTodayXp: number; // Earned in current 48-hour cycle
-  spentTodayXp: number; // Spent on portal in current 48-hour cycle
-  availableTodayXp: number; // Currently spendable XP in this 48-hour cycle
-  expiredPreviousDaysXp: number;
+  earnedTodayXp: number; // Total earned Spendable XP
+  spentTodayXp: number; // Total Spendable XP spent on portal
+  availableTodayXp: number; // Currently available Spendable XP (never auto-resets)
+  expiredPreviousDaysXp: number; // Always 0 since 48-hour XP auto-refresh is removed
 }
 
 export function getDailyXpWallet(
@@ -651,69 +918,39 @@ export function getDailyXpWallet(
   istDateKey: string = getIstDateKey()
 ): DailyXpWalletInfo {
   const cycleWindow = getXpCycleWindowForIstDate(istDateKey);
-  const currentDayNum = parseIstDateKeyToUtcDay(istDateKey);
-  const yesterdayIstKey = formatUtcDayToIstDateKey(currentDayNum - 1);
-  // Rolling 48-hour window: Today + Yesterday (2 full IST days = 48 hours)
-  const activeDays = new Set<string>([yesterdayIstKey, istDateKey]);
 
-  const cycleSessions = sessions.filter((s) => activeDays.has(s.istDateKey));
-  const cycleQuests = quests.filter(
-    (q) =>
-      q.status === 'completed' &&
-      Boolean(q.completedIstDateKey && activeDays.has(q.completedIstDateKey))
-  );
-  const cycleTx = transactions.filter((t) => activeDays.has(t.istDateKey));
+  const earnedAllTimeXp =
+    sessions.reduce((sum, s) => sum + s.xpEarned + (s.bonusXpEarned || 0), 0) +
+    quests
+      .filter((q) => q.status === 'completed')
+      .reduce((sum, q) => sum + q.xpReward, 0);
 
-  const earnedCycleXp =
-    cycleSessions.reduce((sum, s) => sum + s.xpEarned + (s.bonusXpEarned || 0), 0) +
-    cycleQuests.reduce((sum, q) => sum + q.xpReward, 0);
-
-  const txXpSpentCycle = cycleTx
+  const txXpSpentAllTime = transactions
     .filter((t) => t.currency === 'xp' || t.costXp > 0)
     .reduce((sum, t) => sum + (t.costXp || 0), 0);
 
-  const manualForfeitCycle = Array.from(activeDays).reduce(
-    (sum, dk) => sum + (dailyBonusTracker[dk]?.manualXpForfeited || 0),
+  const manualForfeitAllTime = Object.values(dailyBonusTracker).reduce(
+    (sum, rec) => sum + (rec?.manualXpForfeited || 0),
     0
   );
 
-  const totalDeductionsCycle = txXpSpentCycle + manualForfeitCycle;
-  const availableCycleXp = Math.max(0, earnedCycleXp - totalDeductionsCycle);
-
-  // Calculate how much unused XP from past 48-hour cycles expired
-  const pastSessionsXp = sessions
-    .filter((s) => !activeDays.has(s.istDateKey))
-    .reduce((sum, s) => sum + s.xpEarned + (s.bonusXpEarned || 0), 0);
-  const pastQuestsXp = quests
-    .filter(
-      (q) =>
-        q.status === 'completed' &&
-        q.completedIstDateKey &&
-        !activeDays.has(q.completedIstDateKey)
-    )
-    .reduce((sum, q) => sum + q.xpReward, 0);
-  const pastSpentXp = transactions
-    .filter(
-      (t) => !activeDays.has(t.istDateKey) && (t.currency === 'xp' || t.costXp > 0)
-    )
-    .reduce((sum, t) => sum + (t.costXp || 0), 0);
-  const expiredPreviousDaysXp = Math.max(
+  const availableSpendableXp = Math.max(
     0,
-    pastSessionsXp + pastQuestsXp - pastSpentXp
+    earnedAllTimeXp - (txXpSpentAllTime + manualForfeitAllTime)
   );
 
   return {
     istDateKey,
     cycleWindow,
-    earnedTodayXp: earnedCycleXp,
-    spentTodayXp: txXpSpentCycle,
-    availableTodayXp: availableCycleXp,
-    expiredPreviousDaysXp,
+    earnedTodayXp: earnedAllTimeXp,
+    spentTodayXp: txXpSpentAllTime,
+    availableTodayXp: availableSpendableXp,
+    expiredPreviousDaysXp: 0,
   };
 }
 
 /**
- * Validates purchasing an entertainment reward using either 48-Hour Spendable XP ('xp') or Lifetime Coins ('coins').
+ * Validates purchasing an entertainment reward using either Spendable XP ('xp') or Lifetime Coins ('coins').
  */
 export function validatePortalPurchase(
   reward: RewardShopItem,
@@ -736,7 +973,7 @@ export function validatePortalPurchase(
     if (availableTodayXp < xpCost) {
       return {
         canPurchase: false,
-        reason: `Need ${xpCost} Spendable XP (You have ${availableTodayXp} XP in this 48h cycle)`,
+        reason: `Need ${xpCost} Spendable XP (You have ${availableTodayXp} XP)`,
       };
     }
     return { canPurchase: true };
